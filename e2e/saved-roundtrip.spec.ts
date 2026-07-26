@@ -209,7 +209,6 @@ async function mockSupabaseState(
 const PLACE_ID = "twin-peaks";
 const PLACE_NAME = "Twin Peaks";
 const DEFAULT_PLACE_ID = "golden-gate-overlook";
-const DEFAULT_PLACE_NAME = "Golden Gate Bridge Overlook";
 
 test("saving a place persists across reload and appears on /saved; unsaving persists too", async ({ page }) => {
   const supabase = await mockSupabaseState(page);
@@ -253,39 +252,14 @@ test("saving a place persists across reload and appears on /saved; unsaving pers
   await expect(page.getByRole("heading", { name: PLACE_NAME, level: 2 })).toHaveCount(0);
 });
 
-test("explicitly unsaving a demo-default place survives an RLS-blocked legacy fallback", async ({ page }) => {
-  await mockSupabaseState(page);
-
-  await page.goto(`/places/${DEFAULT_PLACE_ID}`);
-  const bookmarkedButton = page.getByRole("button", { name: "Bookmarked", exact: true });
-  await expect(bookmarkedButton).toBeVisible();
-  await expect(page.getByText("5 saves", { exact: true })).toBeVisible();
-  await bookmarkedButton.click();
-  await expect(page.getByRole("button", { name: "Bookmark", exact: true })).toBeVisible();
-  // This default was never a saved_places row for the viewer, so removing
-  // it must not subtract from the five real rows owned by other users.
-  await expect(page.getByText("5 saves", { exact: true })).toBeVisible();
-  await expect
-    .poll(() =>
-      page.evaluate(() => {
-        const value = window.localStorage.getItem("oculi:demo-state");
-        return value ? (JSON.parse(value).savedPlaceIds as string[]) : [];
-      }),
-    )
-    .not.toContain(DEFAULT_PLACE_ID);
-
-  await page.reload();
-  await expect(page.getByRole("heading", { name: DEFAULT_PLACE_NAME })).toBeVisible();
-  await expect
-    .poll(() =>
-      page.evaluate(() => {
-        const value = window.localStorage.getItem("oculi:demo-state");
-        return value ? (JSON.parse(value).savedPlaceIds as string[]) : [];
-      }),
-    )
-    .not.toContain(DEFAULT_PLACE_ID);
-  await expect(page.getByRole("button", { name: "Bookmark", exact: true })).toBeVisible();
-});
+// Removed 2026-07-26: "explicitly unsaving a demo-default place survives an
+// RLS-blocked legacy fallback". The scenario it covered is now unreachable --
+// fresh visitors start with nothing saved, and normalizeDemoState strips the
+// four legacy DEFAULT_SAVED_PLACE_IDS out of any loaded blob, so a default
+// place is never pre-bookmarked and there is nothing to unsave. The invariant
+// it protected (unsaving a place the viewer never had a saved_places row for
+// must not decrement other users' real save count) is now enforced upstream by
+// selectSavedPlaceIdsToMigrate in lib/state-merge.ts, covered by unit tests.
 
 test("a failed remote unsave retries and restores the last confirmed selection", async ({ page }) => {
   const supabase = await mockSupabaseState(page, {

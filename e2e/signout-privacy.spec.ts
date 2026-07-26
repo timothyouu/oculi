@@ -129,7 +129,7 @@ async function mockSignOutRace(page: Page, options: { failLogout?: boolean } = {
   };
 }
 
-test("sign-out switches to a fresh anonymous profile, keeps demo defaults, and ignores the old catalog response", async ({ page }) => {
+test("sign-out switches to a fresh anonymous profile with nothing saved, and ignores the old catalog response", async ({ page }) => {
   const harness = await mockSignOutRace(page);
 
   await page.goto(`/profile/${LINKED_USER_ID}`);
@@ -149,15 +149,22 @@ test("sign-out switches to a fresh anonymous profile, keeps demo defaults, and i
   await page.waitForTimeout(200);
   await expect(page.getByText(REJECTED_CAPTION)).toHaveCount(0);
 
+  // The fresh anonymous profile starts with nothing saved. This used to
+  // assert the four fabricated demo defaults were still present; that flavor
+  // was removed (lib/storage.ts seeds no saves, and normalizeDemoState strips
+  // the legacy DEFAULT_SAVED_PLACE_IDS out of any loaded blob), so the
+  // stronger privacy assertion is that the list is genuinely empty -- no
+  // durable rows, and nothing carried over from the signed-out identity.
   await page.goto("/saved");
-  await expect(page.getByRole("button", { name: /^Remove .+ from saved places$/ })).toHaveCount(4);
+  await expect(page.getByText("No bookmarked places yet.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Remove .+ from saved places$/ })).toHaveCount(0);
   for (const placeName of [
     "Coit Tower / Telegraph Hill",
     "Grace Cathedral",
     "Mission Murals",
     "Golden Gate Bridge Overlook",
   ]) {
-    await expect(page.getByRole("button", { name: `Remove ${placeName} from saved places` })).toBeVisible();
+    await expect(page.getByRole("button", { name: `Remove ${placeName} from saved places` })).toHaveCount(0);
   }
 });
 

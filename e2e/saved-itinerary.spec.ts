@@ -1,4 +1,5 @@
 import { expect, type Page, type Locator, test } from "@playwright/test";
+import { mockSupabaseAuth } from "./mock-supabase-auth";
 
 // Guards the saved-page itinerary (components/saved-panel.tsx, lib/itinerary.ts).
 // Replaces the old auto-generated "shoot day" route planner (removed 2026-07-12):
@@ -40,6 +41,10 @@ function createInitialState(): DemoState {
 }
 
 async function mockSavedSupabase(page: Page) {
+  // The bootstrap is owner-authoritative: it will not read the relation
+  // tables at all until a real auth session resolves an owner id, so the
+  // seeded saved_places rows below stay invisible without this mock.
+  await mockSupabaseAuth(page);
   const store = { persistedState: createInitialState() };
   let savedPlaceIds = ["golden-gate-overlook", "baker-beach", "battery-spencer", "twin-peaks"];
 
