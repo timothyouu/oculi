@@ -8,6 +8,9 @@ jobs:
   verify:
     name: Baseline verifiers
     runs-on: ubuntu-latest
+    env:
+      OCU_CI_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      OCU_CI_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -23,18 +26,10 @@ jobs:
         run: npm ci
 
       - name: Type check
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
       - name: Unit tests
-        run: npx vitest run
-
-      - name: Build
-        run: npx next build
-        # No env vars are set here: NEXT_PUBLIC_SUPABASE_URL/ANON_KEY and
-        # NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN are all read lazily (lib/supabase.ts,
-        # components/mapbox-map.tsx) and gate their own fallback behavior rather
-        # than being required at build/module-evaluation time. Verified locally
-        # that `npx next build` succeeds with no env vars present.
+        run: npm run test:unit
 
       - name: Lint
         run: npm run lint
@@ -51,9 +46,29 @@ jobs:
         # replaces it. Run with `--local`, it validates the bundled seed in
         # lib/data.ts only (every payload parses via lib/catalog-validation.ts,
         # every place satisfies the lib/place-taxonomy.ts taxonomy invariants)
-        # -- credential-free and network-free, so it's safe for CI. The same
-        # script's default (remote) mode queries the live
-        # oculi_demo_catalog_items table via the Supabase REST API using
-        # NEXT_PUBLIC_SUPABASE_URL/NEXT_PUBLIC_SUPABASE_ANON_KEY from the
-        # environment; that mode requires real credentials and stays a
-        # manual/local step, not run here.
+        # -- credential-free and network-free, so it's safe for CI.
+
+      # This check targets the deployed schema and data, so enable it only
+      # after the matching migrations have been applied. Secrets alone are
+      # not a rollout signal: code-first pull requests intentionally run
+      # before their production migration step.
+      - name: Verify authoritative catalog (after production migrations)
+        if: ${{ vars.OCULI_VERIFY_REMOTE_CATALOG == '1' && env.OCU_CI_SUPABASE_URL != '' && env.OCU_CI_SUPABASE_ANON_KEY != '' }}
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ env.OCU_CI_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ env.OCU_CI_SUPABASE_ANON_KEY }}
+        run: npx tsx scripts/verify-catalog-integrity.mts
+
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: End-to-end tests
+        run: npm test
+
+      # Keep next dev (used by Playwright) ahead of next build. Running both
+      # against the same .next directory in the opposite order has produced
+      # stale/missing dev artifacts in this repository.
+      - name: Build
+        run: npm run build
+        # No NEXT_PUBLIC_* variables are set here; the application gates
+        # unconfigured services behind its local/offline fallbacks.
