@@ -37,7 +37,6 @@ import {
   loadRemoteDemoStateWithPresence,
   loadRemoteUserRelations,
   markPhotoViewedRemote,
-  deleteUploadedPhotoFile,
   resetRemoteDemoState,
   saveRemoteCatalogPhoto,
   saveRemoteDemoState,
@@ -1258,19 +1257,27 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
       // blob (like viewedPlaceIds/placeViews) -- not one of the four relation
       // tables -- so these actions persist through the debounced whole-state
       // save rather than a granular remote helper.
-      addToItinerary: (placeId) =>
-        update((prev) =>
+      addToItinerary: (placeId) => {
+        if (mutationsAreBlocked()) return;
+        markTouched("itineraryPlaceIds");
+        updateImmediately((prev) =>
           prev.itineraryPlaceIds.includes(placeId)
             ? prev
             : { ...prev, itineraryPlaceIds: [...prev.itineraryPlaceIds, placeId] },
-        ),
-      removeFromItinerary: (placeId) =>
-        update((prev) => ({
+        );
+      },
+      removeFromItinerary: (placeId) => {
+        if (mutationsAreBlocked()) return;
+        markTouched("itineraryPlaceIds");
+        updateImmediately((prev) => ({
           ...prev,
           itineraryPlaceIds: prev.itineraryPlaceIds.filter((id) => id !== placeId),
-        })),
-      reorderItinerary: (placeId, nextIndex) =>
-        update((prev) => {
+        }));
+      },
+      reorderItinerary: (placeId, nextIndex) => {
+        if (mutationsAreBlocked()) return;
+        markTouched("itineraryPlaceIds");
+        updateImmediately((prev) => {
           const index = prev.itineraryPlaceIds.indexOf(placeId);
           if (index < 0 || nextIndex < 0 || nextIndex >= prev.itineraryPlaceIds.length || index === nextIndex) {
             return prev;
@@ -1279,7 +1286,8 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
           const [moved] = itineraryPlaceIds.splice(index, 1);
           itineraryPlaceIds.splice(nextIndex, 0, moved);
           return { ...prev, itineraryPlaceIds };
-        }),
+        });
+      },
       toggleFollowUser: (userId) => {
         if (mutationsAreBlocked()) return;
         if (userId === viewerId) return;
@@ -1377,11 +1385,6 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
         const place = places.find((item) => item.id === input.placeId);
         const id = makeId("upload");
         const { file, ...photoInput } = input;
-        const ownerId = await resolveOwnerId();
-        const uploadedFile = file ? await uploadPhotoFile(file, id, ownerId) : null;
-        if (!uploadedFile) {
-          throw new Error("The photo could not be uploaded. Check your connection and try again.");
-        }
         const photo: Photo = {
           ...photoInput,
           id,

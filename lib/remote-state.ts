@@ -13,7 +13,7 @@ import {
 import { ensurePublicUsers, publicPhotoOwnerId } from "./current-user";
 import { areas, currentUserId, photos, places, users } from "./data";
 import { isPhotoVisibleToViewer } from "./photo-visibility";
-import { createInitialDemoState, normalizeDemoState, starterUploadedPhotos } from "./storage";
+import { createInitialDemoState, normalizeDemoState } from "./storage";
 import { getSupabaseBrowserClient } from "./supabase";
 import type { Area, DemoState, Photo, Place, User } from "./types";
 
@@ -680,8 +680,10 @@ export async function loadRemoteDemoCatalog(): Promise<RemoteCatalogLoad> {
   // Real uploads (public.photos) are always additive on top of whichever
   // seed-photo source won above -- they're a separate table, not a peer
   // catalog row, so they never participate in the seed-vs-remote fallback.
-  const catalogAndStarterPhotos = mergeById(catalogPhotos, starterUploadedPhotos);
-  const mergedPhotos = mergeById(catalogAndStarterPhotos, remoteUploadPhotos).sort(
+  // The fabricated `starter-upload-*` posts were removed from the seed
+  // (fresh visitors start with no posts), so there is nothing to merge in
+  // ahead of the real uploads any more.
+  const mergedPhotos = mergeById(catalogPhotos, remoteUploadPhotos).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
   const usersWithUploadOwners = ensurePublicUsers(catalogUsers, mergedPhotos);
