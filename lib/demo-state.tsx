@@ -59,6 +59,10 @@ import {
   resetLocalDemoState,
   saveLocalDemoState,
 } from "./storage";
+import {
+  selectSavedPlaceIdsForCoordinatorReplay,
+  selectSavedPlaceIdsToMigrate,
+} from "./state-merge";
 import type { AddPhotoInput, Area, DemoState, EditableProfile, Photo, Place, User } from "./types";
 
 type DemoContextValue = {
@@ -177,6 +181,19 @@ function applyDurableExplicitTruth(
     next[key] = Array.from(nextIds);
   });
   return next;
+}
+
+function durableSavedPlaceProofIds(...sources: ReadonlyArray<readonly string[]>): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  sources.forEach((ids) => {
+    ids.forEach((id) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      result.push(id);
+    });
+  });
+  return result;
 }
 
 function recordPlaceViewInState(
@@ -305,10 +322,14 @@ function reconcileOwnedRelations(
   merged: UserRelations,
   existing: UserRelations,
   coordinator: RelationWriteCoordinator,
+  otherDurableSavedPlaceIds: string[] = [],
 ): Promise<void> {
   const writes = [
-    ...merged.savedPlaceIds
-      .filter((id) => !existing.savedPlaceIds.includes(id))
+    ...selectSavedPlaceIdsToMigrate(
+      merged.savedPlaceIds,
+      existing.savedPlaceIds,
+      otherDurableSavedPlaceIds,
+    )
       .map((placeId) =>
         enqueueRelationWrite(coordinator, `saved:${placeId}`, () =>
           setSavedPlaceRemote(ownerId, placeId, true),
@@ -345,10 +366,16 @@ function replayExplicitRelations(
   current: DemoState,
   explicit: ExplicitRelationSets,
   coordinator: RelationWriteCoordinator,
+  existingSavedPlaceIds: string[] = [],
+  otherDurableSavedPlaceIds: string[] = [],
 ): Promise<void> {
   const writes: Array<Promise<RelationWriteResult>> = [];
-  explicit.savedPlaceIds.forEach((placeId) => {
-    const selected = current.savedPlaceIds.includes(placeId);
+  selectSavedPlaceIdsForCoordinatorReplay(
+    current.savedPlaceIds,
+    explicit.savedPlaceIds,
+    existingSavedPlaceIds,
+    otherDurableSavedPlaceIds,
+  ).forEach(({ placeId, selected }) => {
     writes.push(
       enqueueRelationWrite(coordinator, `saved:${placeId}`, () =>
         setSavedPlaceRemote(ownerId, placeId, selected),
@@ -571,11 +598,17 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
         // defaults either way; this only gates what becomes a durable,
         // publicly-counted row.
         const migratedRelations = relationsToMigrateUp(reconciledRelations);
+        const bootstrapSavedPlaceProofIds = durableSavedPlaceProofIds(
+          legacyTableRelations.savedPlaceIds,
+          ownedLegacyBlobRelations.savedPlaceIds,
+          legacyBlobRelations.savedPlaceIds,
+        );
         await reconcileOwnedRelations(
           ownerId,
-          migratedRelations,
+          { ...migratedRelations, savedPlaceIds: reconciledRelations.savedPlaceIds },
           ownedTableRelations,
           relationWritesRef.current,
+          bootstrapSavedPlaceProofIds,
         );
         const durableOwnedRelations = await loadRelationsAfterRelationWrites(
           ownerId,
@@ -841,17 +874,26 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
             legacyTableRelations: emptyRelations(),
             ownedTableRelations: existingRelations,
           });
+          const recoverySavedPlaceProofIds = durableSavedPlaceProofIds(
+            legacyBlobRelations.savedPlaceIds,
+          );
           await reconcileOwnedRelations(
             recoveredOwnerId,
-            relationsToMigrateUp(mergedBeforeReplay),
+            {
+              ...relationsToMigrateUp(mergedBeforeReplay),
+              savedPlaceIds: mergedBeforeReplay.savedPlaceIds,
+            },
             existingRelations,
             relationWritesRef.current,
+            recoverySavedPlaceProofIds,
           );
           await replayExplicitRelations(
             recoveredOwnerId,
             stateRef.current,
             explicitRelationIdsRef.current,
             relationWritesRef.current,
+            existingRelations.savedPlaceIds,
+            recoverySavedPlaceProofIds,
           );
           const durableRelations = await loadRelationsAfterRelationWrites(
             recoveredOwnerId,

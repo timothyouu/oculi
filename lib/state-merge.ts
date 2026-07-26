@@ -1,3 +1,9 @@
+// Deliberately `./storage`, not `./relation-defaults`. The latter derives its
+// DEFAULT_SAVED_PLACE_IDS from `initialDemoState.savedPlaceIds`, which is now
+// empty (fresh visitors start with nothing saved), so importing it here would
+// silently turn the gate below into a no-op. `./storage` keeps the four legacy
+// demo-flavor ids explicitly, which is what returning visitors' old
+// localStorage blobs still carry and what this gate has to catch.
 import { DEFAULT_SAVED_PLACE_IDS } from "./storage";
 import type { DemoState, PlaceView } from "./types";
 
@@ -89,6 +95,30 @@ export function selectSavedPlaceIdsToMigrate(
     if (!defaultSavedPlaceIds.includes(id)) return true;
     return proven.has(id);
   });
+}
+
+export function selectSavedPlaceIdsForCoordinatorReplay(
+  currentSavedPlaceIds: string[],
+  explicitSavedPlaceIds: Iterable<string>,
+  existingSavedPlaceIds: string[],
+  otherDurableSavedPlaceIds: string[],
+): Array<{ placeId: string; selected: boolean }> {
+  const explicitIds = Array.from(explicitSavedPlaceIds);
+  const selectedExplicitIds = explicitIds.filter((id) => currentSavedPlaceIds.includes(id));
+  const gatedSelectedIds = new Set(
+    selectSavedPlaceIdsToMigrate(
+      selectedExplicitIds,
+      existingSavedPlaceIds,
+      otherDurableSavedPlaceIds,
+    ),
+  );
+
+  return explicitIds.map((placeId) => ({
+    placeId,
+    selected: currentSavedPlaceIds.includes(placeId)
+      ? existingSavedPlaceIds.includes(placeId) || gatedSelectedIds.has(placeId)
+      : false,
+  }));
 }
 
 /** Merges two DemoState values with no ordering assumption between them. */
