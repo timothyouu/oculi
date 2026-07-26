@@ -13,6 +13,11 @@ export type RetryScheduler<T> = {
   retryNow: () => void;
   /** Current status, mainly useful for tests. */
   getStatus: () => PersistenceStatus | null;
+  /**
+   * Wait for writes that have already started or been queued to settle.
+   * Call dispose() first when a transition also needs to cancel retries.
+   */
+  whenIdle: () => Promise<void>;
   /** Cancel any pending retry timer (e.g. on unmount). */
   dispose: () => void;
 };
@@ -40,6 +45,12 @@ export function createRetryScheduler<T>(
   // Incremented on every new run()/retryNow() call so stale in-flight
   // attempts (superseded by a newer write) don't clobber status afterward.
   let runToken = 0;
+  // Supabase upserts are last-write-wins, so overlapping requests can land
+  // out of order and let an older state overwrite a newer one. Keep every
+  // actual write in a single FIFO chain. Superseded work that has not started
+  // yet is skipped; an already-running request is allowed to settle before
+  // the newest payload is sent.
+  let writeTail: Promise<void> = Promise.resolve();
 
   function setStatus(status: PersistenceStatus) {
     currentStatus = status;
@@ -53,11 +64,25 @@ export function createRetryScheduler<T>(
     }
   }
 
+  function enqueueWrite(payload: T, token: number): Promise<"written" | "skipped"> {
+    const queued = writeTail.then(async () => {
+      if (token !== runToken) return "skipped" as const;
+      await write(payload);
+      return "written" as const;
+    });
+    writeTail = queued.then(
+      () => undefined,
+      () => undefined,
+    );
+    return queued;
+  }
+
   function attempt(payload: T, retryCount: number, token: number) {
     setStatus(retryCount === 0 ? "saving" : "retrying");
 
-    write(payload)
-      .then(() => {
+    enqueueWrite(payload, token)
+      .then((outcome) => {
+        if (outcome === "skipped") return;
         if (token !== runToken) return;
         setStatus("saved");
       })
@@ -95,6 +120,9 @@ export function createRetryScheduler<T>(
     },
     getStatus() {
       return currentStatus;
+    },
+    whenIdle() {
+      return writeTail;
     },
     dispose() {
       clearPendingTimer();

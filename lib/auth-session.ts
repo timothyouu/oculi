@@ -133,17 +133,32 @@ export async function signInWithGoogleUpgrade(redirectTo: string): Promise<Googl
  * Signs the current user out and immediately establishes a fresh anonymous
  * session so the visitor is never left without a session id.
  */
-export async function signOutToFreshAnonymousSession(): Promise<Session | null> {
+export type FreshAnonymousSessionResult =
+  | { ok: true; session: Session }
+  | { ok: false; signedOut: boolean; error: string };
+
+export async function signOutToFreshAnonymousSession(): Promise<FreshAnonymousSessionResult> {
   const supabase = getSupabaseBrowserClient();
-  if (!supabase) return null;
+  if (!supabase) {
+    return { ok: false, signedOut: false, error: "Supabase is not configured." };
+  }
 
   const { error } = await supabase.auth.signOut();
-  if (error) console.warn("Unable to sign out of Supabase.", error.message);
+  if (error) {
+    console.warn("Unable to sign out of Supabase.", error.message);
+    // Do not try to manufacture another identity while the linked session is
+    // still active. Callers can restore the coherent prior account instead
+    // of accidentally hydrating owner-private data into a signed-out shell.
+    return { ok: false, signedOut: false, error: error.message };
+  }
 
   const { data, error: signInError } = await supabase.auth.signInAnonymously();
   if (signInError) {
     console.warn("Unable to start a fresh anonymous Supabase session after sign-out.", signInError.message);
-    return null;
+    return { ok: false, signedOut: true, error: signInError.message };
   }
-  return data.session;
+  if (!data.session) {
+    return { ok: false, signedOut: true, error: "Supabase did not return a fresh anonymous session." };
+  }
+  return { ok: true, session: data.session };
 }

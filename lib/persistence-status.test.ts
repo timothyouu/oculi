@@ -148,6 +148,60 @@ describe("createRetryScheduler", () => {
     expect(statuses).toEqual(["saving", "saving", "saved"]);
   });
 
+  it("serializes overlapping writes so an older request cannot land after the newest payload", async () => {
+    let releaseFirst!: () => void;
+    const firstWrite = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const write = vi.fn((payload: number) =>
+      payload === 1 ? firstWrite : Promise.resolve(),
+    );
+    const statuses: string[] = [];
+    const scheduler = createRetryScheduler<number>({
+      write,
+      onStatusChange: (status) => statuses.push(status),
+    });
+
+    scheduler.run(1);
+    await flushMicrotasks();
+    expect(write).toHaveBeenCalledTimes(1);
+
+    scheduler.run(2);
+    await flushMicrotasks();
+    expect(write).toHaveBeenCalledTimes(1);
+
+    releaseFirst();
+    await scheduler.whenIdle();
+
+    expect(write.mock.calls.map(([payload]) => payload)).toEqual([1, 2]);
+    expect(statuses).toEqual(["saving", "saving", "saved"]);
+  });
+
+  it("dispose plus whenIdle drains an active write and skips superseded queued work", async () => {
+    let releaseFirst!: () => void;
+    const firstWrite = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const write = vi.fn((payload: number) =>
+      payload === 1 ? firstWrite : Promise.resolve(),
+    );
+    const statuses: string[] = [];
+    const scheduler = createRetryScheduler<number>({
+      write,
+      onStatusChange: (status) => statuses.push(status),
+    });
+
+    scheduler.run(1);
+    await flushMicrotasks();
+    scheduler.run(2);
+    scheduler.dispose();
+    releaseFirst();
+    await scheduler.whenIdle();
+
+    expect(write.mock.calls.map(([payload]) => payload)).toEqual([1]);
+    expect(statuses).toEqual(["saving", "saving"]);
+  });
+
   it("retryNow() is a no-op before any payload has been run", async () => {
     const write = vi.fn().mockResolvedValue(undefined);
     const statuses: string[] = [];

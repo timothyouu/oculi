@@ -4,8 +4,14 @@ import {
   parsePlacePayload,
   parseUserPayload,
 } from "./catalog-validation";
-import { overlayFollowerCounts, overlayLikeCounts, overlaySaveCounts, resolveCatalogKind } from "./catalog-hydration";
-import { areas, photos, places, users } from "./data";
+import {
+  overlayFollowerCounts,
+  overlayLikeCounts,
+  overlaySaveCounts,
+  resolveCatalogKind,
+} from "./catalog-hydration";
+import { ensurePublicUsers, publicPhotoOwnerId } from "./current-user";
+import { areas, currentUserId, photos, places, users } from "./data";
 import { isPhotoVisibleToViewer } from "./photo-visibility";
 import { createInitialDemoState, normalizeDemoState } from "./storage";
 import { getSupabaseBrowserClient } from "./supabase";
@@ -15,6 +21,8 @@ const STATE_TABLE = "oculi_demo_states";
 const CATALOG_TABLE = "oculi_demo_catalog_items";
 const PHOTOS_TABLE = "photos";
 const PHOTO_BUCKET = "oculi-photos";
+const PHOTO_SIGNED_URL_TTL_SECONDS = 300;
+export const PHOTO_SIGNED_URL_REFRESH_MS = 4 * 60 * 1000;
 const SAVED_PLACES_TABLE = "saved_places";
 const LIKED_PHOTOS_TABLE = "liked_photos";
 const FOLLOWED_USERS_TABLE = "followed_users";
@@ -36,6 +44,14 @@ export type DemoCatalog = {
   photos: Photo[];
 };
 
+export type RemoteCatalogLoad = {
+  catalog: DemoCatalog;
+  /** False when any catalog source had to fall back, so a missing DB-only
+   * route must not be treated as a definitive 404. */
+  authoritative: boolean;
+  errorMessage?: string;
+};
+
 type CatalogKind = keyof DemoCatalog;
 
 type CatalogRow = {
@@ -50,6 +66,7 @@ type PhotoRow = {
   place_id: unknown;
   caption: unknown;
   image_url: unknown;
+  storage_path?: unknown;
   tags: unknown;
   shot_at_time_of_day: unknown;
   location_label: unknown;
@@ -57,6 +74,32 @@ type PhotoRow = {
   created_at: unknown;
   moderation_status: unknown;
 };
+
+const PHOTO_ROW_COLUMNS =
+  "id,owner_id,place_id,caption,image_url,storage_path,tags,shot_at_time_of_day,location_label,like_count,created_at,moderation_status";
+const LEGACY_PHOTO_ROW_COLUMNS =
+  "id,owner_id,place_id,caption,image_url,tags,shot_at_time_of_day,location_label,like_count,created_at,moderation_status";
+const PHOTO_MAX_BYTES = 10 * 1024 * 1024;
+const PHOTO_EXTENSION_BY_MIME: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/avif": "avif",
+  "image/heic": "heic",
+  "image/heif": "heif",
+  "image/gif": "gif",
+};
+
+export function photoUploadExtension(mimeType: string, sizeBytes: number): string {
+  if (sizeBytes > PHOTO_MAX_BYTES) {
+    throw new Error("Photo must be 10 MB or smaller.");
+  }
+  const extension = PHOTO_EXTENSION_BY_MIME[mimeType.toLowerCase()];
+  if (!extension) {
+    throw new Error("Choose a JPEG, PNG, WebP, AVIF, HEIC, HEIF, or GIF image.");
+  }
+  return extension;
+}
 
 const parsersByCatalogKind: Record<CatalogKind, (payload: unknown) => unknown> = {
   users: parseUserPayload,
@@ -70,16 +113,17 @@ const parsersByCatalogKind: Record<CatalogKind, (payload: unknown) => unknown> =
  * `Photo` shape, then runs it through the same defensive parser used for
  * catalog rows. `owner_id` is a real Supabase auth uid (or null for the one
  * legacy pre-auth row, see 20260710000500_migrate_uploads_to_photos_table.sql)
- * rather than a fictional demo user id, so it won't match any `User.id` in
- * the seed catalog -- that's expected; UI photographer lookups already
- * degrade gracefully (no match = no photographer info rendered) rather than
- * crashing, same as any other unmatched id.
+ * rather than a fictional demo user id. `ensurePublicUsers` adds a
+ * privacy-safe placeholder for those owners at catalog hydration so public
+ * surfaces can render their photos. The one pre-auth legacy row has no
+ * owner_id; its migration records that it belonged to the seed guest, so it
+ * remains attributed to that seed persona here.
  */
 function photoRowToPhoto(row: PhotoRow): Photo | null {
   const candidate = {
     id: row.id,
     placeId: row.place_id,
-    userId: typeof row.owner_id === "string" ? row.owner_id : "",
+    userId: publicPhotoOwnerId(String(row.id ?? ""), row.owner_id, currentUserId),
     imageUrl: row.image_url,
     caption: row.caption ?? "",
     locationLabel: row.location_label ?? "",
@@ -90,6 +134,104 @@ function photoRowToPhoto(row: PhotoRow): Photo | null {
     likeCount: row.like_count,
   };
   return parsePhotoPayload(candidate);
+}
+
+/** Extracts the bucket-relative object path from either the legacy public
+ * URL or a refreshed signed URL. Non-Supabase/external image URLs return
+ * null and remain untouched. */
+export function storagePathFromPhotoUrl(imageUrl: unknown): string | null {
+  if (typeof imageUrl !== "string") return null;
+  try {
+    const url = new URL(imageUrl);
+    const configuredUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    if (!configuredUrl) return null;
+    const configuredOrigin = new URL(configuredUrl).origin;
+    if (url.origin !== configuredOrigin) return null;
+    const pathname = url.pathname;
+    const markers = [
+      `/storage/v1/object/public/${PHOTO_BUCKET}/`,
+      `/storage/v1/object/sign/${PHOTO_BUCKET}/`,
+    ];
+    const marker = markers.find((candidate) => pathname.includes(candidate));
+    if (!marker) return null;
+    const encodedPath = pathname.slice(pathname.indexOf(marker) + marker.length);
+    return encodedPath ? decodeURIComponent(encodedPath) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function signedPhotoUrlMap(
+  supabase: NonNullable<ReturnType<typeof getSupabaseBrowserClient>>,
+  rows: PhotoRow[],
+): Promise<{ urls: Map<string, string>; errorMessage?: string }> {
+  const paths = Array.from(
+    new Set(
+      rows
+        .map((row) =>
+          typeof row.storage_path === "string" && row.storage_path
+            ? row.storage_path
+            : storagePathFromPhotoUrl(row.image_url),
+        )
+        .filter((path): path is string => Boolean(path)),
+    ),
+  );
+  if (!paths.length) return { urls: new Map() };
+
+  const { data, error } = await supabase.storage
+    .from(PHOTO_BUCKET)
+    .createSignedUrls(paths, PHOTO_SIGNED_URL_TTL_SECONDS);
+  if (error) {
+    // Compatibility during rollout: until the private-bucket migration is
+    // applied, keep rendering the still-valid legacy public URL.
+    console.warn("Unable to refresh signed Oculi photo URLs.", error.message);
+    return { urls: new Map(), errorMessage: error.message };
+  }
+
+  const signedByPath = new Map<string, string>();
+  const itemErrors: string[] = [];
+  data?.forEach((item) => {
+    if (item.path && item.signedUrl) signedByPath.set(item.path, item.signedUrl);
+    else if (item.error) itemErrors.push(item.error);
+  });
+  return {
+    urls: signedByPath,
+    errorMessage: itemErrors.length
+      ? `Unable to sign ${itemErrors.length} Oculi photo object${itemErrors.length === 1 ? "" : "s"}: ${itemErrors[0]}`
+      : undefined,
+  };
+}
+
+export function isMissingStoragePathColumn(error: { code?: string; message?: string } | null) {
+  const message = error?.message ?? "";
+  return Boolean(
+    error &&
+      ((error.code === "42703" && /storage_path/i.test(message)) ||
+        (error.code === "PGRST204" &&
+          (/could not find the ['\"]storage_path['\"] column/i.test(message) ||
+            /schema cache.*storage_path/i.test(message))) ||
+        /column ['\"]?storage_path['\"]?.*does not exist/i.test(message)),
+  );
+}
+
+async function queryVisiblePhotoRows(
+  supabase: NonNullable<ReturnType<typeof getSupabaseBrowserClient>>,
+  viewerId: string | null,
+) {
+  const run = (columns: string) => {
+    const baseQuery = supabase.from(PHOTOS_TABLE).select(columns);
+    return (
+      viewerId
+        ? baseQuery.or(`moderation_status.neq.rejected,owner_id.eq.${viewerId}`)
+        : baseQuery.neq("moderation_status", "rejected")
+    ).returns<PhotoRow[]>();
+  };
+
+  let result = await run(PHOTO_ROW_COLUMNS);
+  // Code-first rollout compatibility: the application can be deployed
+  // before migration 20260719000300 adds the canonical storage_path column.
+  if (isMissingStoragePathColumn(result.error)) result = await run(LEGACY_PHOTO_ROW_COLUMNS);
+  return result;
 }
 
 export const seedCatalog: DemoCatalog = {
@@ -109,11 +251,12 @@ function isCatalogKind(kind: string): kind is CatalogKind {
   return kind === "users" || kind === "areas" || kind === "places" || kind === "photos";
 }
 
-function tableKindToCatalogKind(kind: CatalogRow["kind"]): CatalogKind {
+function tableKindToCatalogKind(kind: unknown): CatalogKind | null {
   if (kind === "user") return "users";
   if (kind === "area") return "areas";
   if (kind === "place") return "places";
-  return "photos";
+  if (kind === "photo") return "photos";
+  return null;
 }
 
 export function isRemoteStateEnabled() {
@@ -146,15 +289,27 @@ function durableStateForRemote(state: DemoState): DemoState {
     followedUserIds: [],
     likedPhotoIds: [],
     viewedPhotoIds: [],
-    uploadedPhotos: state.uploadedPhotos.filter(
-      (photo) => !photo.imageUrl.startsWith("blob:") && !photo.imageUrl.startsWith("data:"),
-    ),
+    // Real uploads are authoritative in public.photos. Persisting their
+    // short-lived signed display URLs in the scalar state blob creates stale
+    // bearer tokens and a competing source of truth on another device.
+    uploadedPhotos: [],
   };
 }
 
-export async function loadRemoteDemoState(stateOwnerId: string): Promise<DemoState> {
+export type RemoteDemoStateLoad = {
+  state: DemoState;
+  /** Distinguishes a real stored row from normalized demo defaults. Scalar
+   * merge precedence depends on this: a fresh browser's defaults must not
+   * overwrite an existing account profile merely because both sides have no
+   * place-view activity. */
+  rowExists: boolean;
+};
+
+export async function loadRemoteDemoStateWithPresence(
+  stateOwnerId: string,
+): Promise<RemoteDemoStateLoad> {
   const supabase = getSupabaseBrowserClient();
-  if (!supabase) return createInitialDemoState();
+  if (!supabase) return { state: createInitialDemoState(), rowExists: false };
 
   const { data, error } = await supabase
     .from(STATE_TABLE)
@@ -164,10 +319,21 @@ export async function loadRemoteDemoState(stateOwnerId: string): Promise<DemoSta
 
   if (error) {
     console.warn("Unable to load Oculi state from Supabase.", error.message);
-    return createInitialDemoState();
+    // Callers must distinguish "no row yet" from "the authoritative row
+    // could not be read". Treating both as demo defaults lets the debounce
+    // overwrite an existing account with fallback state after a transient
+    // read failure.
+    throw new Error(`Unable to load Oculi state from Supabase: ${error.message}`);
   }
 
-  return normalizeDemoState(data?.state);
+  return {
+    state: normalizeDemoState(data?.state),
+    rowExists: Boolean(data),
+  };
+}
+
+export async function loadRemoteDemoState(stateOwnerId: string): Promise<DemoState> {
+  return (await loadRemoteDemoStateWithPresence(stateOwnerId)).state;
 }
 
 // --- Per-entity relation tables (docs/demo-to-product-audit.md item 6) ---
@@ -281,7 +447,7 @@ export async function setSavedPlaceRemote(ownerId: string, placeId: string, save
     ? await supabase.from(SAVED_PLACES_TABLE).upsert({ user_id: ownerId, place_id: placeId })
     : await supabase.from(SAVED_PLACES_TABLE).delete().eq("user_id", ownerId).eq("place_id", placeId);
 
-  if (error) console.warn("Unable to save the place toggle to Supabase.", error.message);
+  if (error) throw new Error(`Unable to save the place toggle to Supabase: ${error.message}`);
 }
 
 /** Adds or removes a single (user, followed user) row. */
@@ -293,7 +459,7 @@ export async function setFollowedUserRemote(ownerId: string, followedUserId: str
     ? await supabase.from(FOLLOWED_USERS_TABLE).upsert({ user_id: ownerId, followed_user_id: followedUserId })
     : await supabase.from(FOLLOWED_USERS_TABLE).delete().eq("user_id", ownerId).eq("followed_user_id", followedUserId);
 
-  if (error) console.warn("Unable to save the follow toggle to Supabase.", error.message);
+  if (error) throw new Error(`Unable to save the follow toggle to Supabase: ${error.message}`);
 }
 
 /** Adds or removes a single (user, photo) row. */
@@ -305,7 +471,7 @@ export async function setLikedPhotoRemote(ownerId: string, photoId: string, like
     ? await supabase.from(LIKED_PHOTOS_TABLE).upsert({ user_id: ownerId, photo_id: photoId })
     : await supabase.from(LIKED_PHOTOS_TABLE).delete().eq("user_id", ownerId).eq("photo_id", photoId);
 
-  if (error) console.warn("Unable to save the like toggle to Supabase.", error.message);
+  if (error) throw new Error(`Unable to save the like toggle to Supabase: ${error.message}`);
 }
 
 /** Upserts a (user, photo) view receipt -- `viewed_at` is bumped on repeat
@@ -318,7 +484,7 @@ export async function markPhotoViewedRemote(ownerId: string, photoId: string) {
     .from(VIEWED_PHOTOS_TABLE)
     .upsert({ user_id: ownerId, photo_id: photoId, viewed_at: new Date().toISOString() });
 
-  if (error) console.warn("Unable to record the photo view in Supabase.", error.message);
+  if (error) throw new Error(`Unable to record the photo view in Supabase: ${error.message}`);
 }
 
 /**
@@ -328,14 +494,16 @@ export async function markPhotoViewedRemote(ownerId: string, photoId: string) {
  * public aggregate over the owner-scoped `saved_places` table, returning
  * only place_id + count, never who saved what.
  */
-export async function loadPlaceSaveCounts(): Promise<Record<string, number>> {
+type AggregateCountLoad = { counts: Record<string, number>; errorMessage?: string };
+
+export async function loadPlaceSaveCounts(): Promise<AggregateCountLoad> {
   const supabase = getSupabaseBrowserClient();
-  if (!supabase) return {};
+  if (!supabase) return { counts: {}, errorMessage: "Supabase is not configured." };
 
   const { data, error } = await supabase.rpc(PLACE_SAVE_COUNTS_FN);
   if (error) {
     console.warn("Unable to load Oculi place save counts from Supabase.", error.message);
-    return {};
+    return { counts: {}, errorMessage: error.message };
   }
 
   const counts: Record<string, number> = {};
@@ -344,21 +512,21 @@ export async function loadPlaceSaveCounts(): Promise<Record<string, number>> {
       counts[row.place_id] = row.save_count;
     }
   });
-  return counts;
+  return { counts };
 }
 
 /**
  * Real aggregate follower counts (docs/demo-to-product-implementation.md
  * item 4) via `user_follow_counts()`, mirroring `loadPlaceSaveCounts`.
  */
-export async function loadUserFollowCounts(): Promise<Record<string, number>> {
+export async function loadUserFollowCounts(): Promise<AggregateCountLoad> {
   const supabase = getSupabaseBrowserClient();
-  if (!supabase) return {};
+  if (!supabase) return { counts: {}, errorMessage: "Supabase is not configured." };
 
   const { data, error } = await supabase.rpc(USER_FOLLOW_COUNTS_FN);
   if (error) {
     console.warn("Unable to load Oculi user follow counts from Supabase.", error.message);
-    return {};
+    return { counts: {}, errorMessage: error.message };
   }
 
   const counts: Record<string, number> = {};
@@ -367,21 +535,21 @@ export async function loadUserFollowCounts(): Promise<Record<string, number>> {
       counts[row.user_id] = row.follow_count;
     }
   });
-  return counts;
+  return { counts };
 }
 
 /**
  * Real aggregate like counts (docs/demo-to-product-implementation.md item 4)
  * via `photo_like_counts()`, mirroring `loadPlaceSaveCounts`.
  */
-export async function loadPhotoLikeCounts(): Promise<Record<string, number>> {
+export async function loadPhotoLikeCounts(): Promise<AggregateCountLoad> {
   const supabase = getSupabaseBrowserClient();
-  if (!supabase) return {};
+  if (!supabase) return { counts: {}, errorMessage: "Supabase is not configured." };
 
   const { data, error } = await supabase.rpc(PHOTO_LIKE_COUNTS_FN);
   if (error) {
     console.warn("Unable to load Oculi photo like counts from Supabase.", error.message);
-    return {};
+    return { counts: {}, errorMessage: error.message };
   }
 
   const counts: Record<string, number> = {};
@@ -390,12 +558,18 @@ export async function loadPhotoLikeCounts(): Promise<Record<string, number>> {
       counts[row.photo_id] = row.like_count;
     }
   });
-  return counts;
+  return { counts };
 }
 
-export async function loadRemoteDemoCatalog(): Promise<DemoCatalog> {
+export async function loadRemoteDemoCatalog(): Promise<RemoteCatalogLoad> {
   const supabase = getSupabaseBrowserClient();
-  if (!supabase) return seedCatalog;
+  if (!supabase) {
+    return {
+      catalog: seedCatalog,
+      authoritative: false,
+      errorMessage: "The remote catalog is not configured.",
+    };
+  }
 
   // The moderation filter (docs/demo-to-product-implementation.md item 6)
   // needs to know the current viewer's uid so their own rejected photos can
@@ -405,26 +579,13 @@ export async function loadRemoteDemoCatalog(): Promise<DemoCatalog> {
   const { data: sessionData } = await supabase.auth.getSession();
   const viewerId = sessionData?.session?.user.id ?? null;
 
-  const basePhotosQuery = supabase
-    .from(PHOTOS_TABLE)
-    .select("id,owner_id,place_id,caption,image_url,tags,shot_at_time_of_day,location_label,like_count,created_at,moderation_status");
-  // Public posture (item 6): approved + pending are public, rejected is
-  // hidden -- except from its own owner. RLS itself still allows every row
-  // back over the wire, so `isPhotoVisibleToViewer` below is the actual
-  // enforcement, not just this query-level optimization.
-  const photosQuery = (
-    viewerId
-      ? basePhotosQuery.or(`moderation_status.neq.rejected,owner_id.eq.${viewerId}`)
-      : basePhotosQuery.neq("moderation_status", "rejected")
-  ).returns<PhotoRow[]>();
-
   const [catalogResult, photosResult, saveCounts, followCounts, likeCounts] = await Promise.all([
     supabase
       .from(CATALOG_TABLE)
       .select("kind,item_id,payload")
       .order("item_id", { ascending: true })
       .returns<CatalogRow[]>(),
-    photosQuery,
+    queryVisiblePhotoRows(supabase, viewerId),
     loadPlaceSaveCounts(),
     loadUserFollowCounts(),
     loadPhotoLikeCounts(),
@@ -432,7 +593,6 @@ export async function loadRemoteDemoCatalog(): Promise<DemoCatalog> {
 
   if (catalogResult.error) {
     console.warn("Unable to load Oculi catalog from Supabase.", catalogResult.error.message);
-    return seedCatalog;
   }
 
   const remoteUsers: User[] = [];
@@ -455,7 +615,10 @@ export async function loadRemoteDemoCatalog(): Promise<DemoCatalog> {
   // skipped with a console.warn instead of pushed into the catalog.
   catalogResult.data?.forEach((row) => {
     const catalogKind = tableKindToCatalogKind(row.kind);
-    if (!isCatalogKind(catalogKind)) return;
+    if (!catalogKind || !isCatalogKind(catalogKind)) {
+      console.warn(`Skipping Oculi catalog row with unknown kind=${String(row.kind)}.`);
+      return;
+    }
     const parsed = parsersByCatalogKind[catalogKind](row.payload);
     if (!parsed) {
       console.warn(
@@ -463,19 +626,36 @@ export async function loadRemoteDemoCatalog(): Promise<DemoCatalog> {
       );
       return;
     }
+    if ((parsed as { id: string }).id !== row.item_id) {
+      console.warn(
+        `Skipping Oculi catalog row whose item_id (${row.item_id}) does not match payload.id (${(parsed as { id: string }).id}).`,
+      );
+      return;
+    }
     remoteByKind[catalogKind].push(parsed);
   });
 
   const remoteUploadPhotos: Photo[] = [];
+  let signedPhotoError: string | undefined;
 
   if (photosResult.error) {
     console.warn("Unable to load Oculi photos from Supabase.", photosResult.error.message);
   } else {
-    photosResult.data?.forEach((row) => {
+    const photoRows = photosResult.data ?? [];
+    const signedUrls = await signedPhotoUrlMap(supabase, photoRows);
+    signedPhotoError = signedUrls.errorMessage;
+    photoRows.forEach((row) => {
       if (!isPhotoVisibleToViewer({ moderationStatus: row.moderation_status as string | null, ownerId: row.owner_id as string | null }, viewerId)) {
         return;
       }
-      const parsed = photoRowToPhoto(row);
+      const storagePath =
+        typeof row.storage_path === "string" && row.storage_path
+          ? row.storage_path
+          : storagePathFromPhotoUrl(row.image_url);
+      const parsed = photoRowToPhoto({
+        ...row,
+        image_url: storagePath ? signedUrls.urls.get(storagePath) ?? row.image_url : row.image_url,
+      });
       if (!parsed) {
         console.warn(`Skipping malformed Oculi photo row (id=${String(row.id)}).`);
         return;
@@ -489,7 +669,7 @@ export async function loadRemoteDemoCatalog(): Promise<DemoCatalog> {
   // came back empty when it never legitimately should be (see
   // `resolveCatalogKind`), falls back to the bundled seed as an
   // offline/error cache -- `seedCatalog` is otherwise no longer consulted.
-  const users = resolveCatalogKind(seedCatalog.users, { items: remoteUsers, error: false });
+  const catalogUsers = resolveCatalogKind(seedCatalog.users, { items: remoteUsers, error: false });
   const areas = resolveCatalogKind(seedCatalog.areas, { items: remoteAreas, error: false });
   const places = resolveCatalogKind(seedCatalog.places, { items: remotePlaces, error: false });
   const catalogPhotos = resolveCatalogKind(seedCatalog.photos, {
@@ -500,18 +680,44 @@ export async function loadRemoteDemoCatalog(): Promise<DemoCatalog> {
   // Real uploads (public.photos) are always additive on top of whichever
   // seed-photo source won above -- they're a separate table, not a peer
   // catalog row, so they never participate in the seed-vs-remote fallback.
+  // The fabricated `starter-upload-*` posts were removed from the seed
+  // (fresh visitors start with no posts), so there is nothing to merge in
+  // ahead of the real uploads any more.
   const mergedPhotos = mergeById(catalogPhotos, remoteUploadPhotos).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
+  const usersWithUploadOwners = ensurePublicUsers(catalogUsers, mergedPhotos);
+  const usersWithRealCounts = overlayFollowerCounts(usersWithUploadOwners, followCounts.counts);
+
+  const usedCatalogFallback =
+    Boolean(catalogResult.error) ||
+    remoteUsers.length === 0 ||
+    remoteAreas.length === 0 ||
+    remotePlaces.length === 0 ||
+    remoteCatalogPhotos.length === 0;
+  const aggregateError =
+    saveCounts.errorMessage ?? followCounts.errorMessage ?? likeCounts.errorMessage;
+  const authoritative =
+    !usedCatalogFallback && !photosResult.error && !signedPhotoError && !aggregateError;
 
   return {
-    users: overlayFollowerCounts(users, followCounts),
-    areas,
-    // Real saveCount/likeCount replace (docs/demo-to-product-implementation.md
-    // item 4): seed baselines are zeroed, so the displayed number is exactly
-    // the real aggregate, defaulting to 0 for anything with no real rows yet.
-    places: overlaySaveCounts(places, saveCounts),
-    photos: overlayLikeCounts(mergedPhotos, likeCounts),
+    catalog: {
+      users: usersWithRealCounts,
+      areas,
+      // Real saveCount/likeCount replace (docs/demo-to-product-implementation.md
+      // item 4): seed baselines are zeroed, so the displayed number is exactly
+      // the real aggregate, defaulting to 0 for anything with no real rows yet.
+      places: overlaySaveCounts(places, saveCounts.counts),
+      photos: overlayLikeCounts(mergedPhotos, likeCounts.counts),
+    },
+    authoritative,
+    errorMessage: authoritative
+      ? undefined
+      : catalogResult.error?.message ??
+        photosResult.error?.message ??
+        signedPhotoError ??
+        aggregateError ??
+        "The database catalog returned an incomplete result.",
   };
 }
 
@@ -543,26 +749,120 @@ export async function saveRemoteDemoState(state: DemoState, stateOwnerId: string
  * `id like 'upload-%'` (see 20260710000400_create_photos_table.sql), which
  * every id from `lib/demo-state.tsx`'s `makeId("upload")` already satisfies.
  */
-export async function saveRemoteCatalogPhoto(photo: Photo) {
+export async function saveRemoteCatalogPhoto(photo: Photo, storagePath: string) {
   const supabase = getSupabaseBrowserClient();
   if (!supabase) return;
 
-  const { error } = await supabase.from(PHOTOS_TABLE).upsert({
+  const insertPayload = {
     id: photo.id,
     place_id: photo.placeId,
     caption: photo.caption,
-    image_url: photo.imageUrl,
+    storage_path: storagePath,
     tags: photo.tags,
     shot_at_time_of_day: photo.shotAtTimeOfDay ?? null,
     location_label: photo.locationLabel,
-    like_count: photo.likeCount,
     created_at: photo.createdAt,
-  });
+  };
+  let { error } = await supabase.from(PHOTOS_TABLE).insert(insertPayload);
 
-  if (error) {
-    console.warn("Unable to save Oculi photo to Supabase.", error.message);
-    throw error;
+  if (isMissingStoragePathColumn(error)) {
+    // Code-first rollout compatibility with the still-public legacy schema.
+    // Do not persist the five-minute signed URL from `photo.imageUrl`: a
+    // photo created during the code-first window would disappear after that
+    // token expired. The bucket is still public until migration 005, and
+    // migration 003 converts this stable public URL into `storage_path`.
+    const { data: legacyPublicUrl } = supabase.storage
+      .from(PHOTO_BUCKET)
+      .getPublicUrl(storagePath);
+    const legacyPayload = {
+      id: photo.id,
+      place_id: photo.placeId,
+      caption: photo.caption,
+      image_url: legacyPublicUrl.publicUrl,
+      tags: photo.tags,
+      shot_at_time_of_day: photo.shotAtTimeOfDay ?? null,
+      location_label: photo.locationLabel,
+      like_count: 0,
+      created_at: photo.createdAt,
+    };
+    let legacyResult = await supabase.from(PHOTOS_TABLE).upsert(legacyPayload);
+    if (legacyResult.error) {
+      // A response can be lost after Postgres commits. One idempotent retry
+      // resolves the common ambiguous case without creating a second row.
+      legacyResult = await supabase.from(PHOTOS_TABLE).upsert(legacyPayload);
+    }
+    if (!legacyResult.error) return;
+
+    const verification = await supabase
+      .from(PHOTOS_TABLE)
+      .select("id,image_url")
+      .eq("id", photo.id)
+      .maybeSingle<{ id: string; image_url: string | null }>();
+    if (verification.data?.id === photo.id && verification.data.image_url === legacyPublicUrl.publicUrl) {
+      return;
+    }
+    if (verification.error) {
+      throw new AmbiguousPhotoSaveError();
+    }
+    error = legacyResult.error;
+  } else if (error) {
+    if (error.code !== "23505") {
+      // Retry the same immutable id/path pair once. If the first request
+      // committed but its response was lost, this deterministically becomes
+      // a duplicate that can be reconciled below.
+      const retryResult = await supabase.from(PHOTOS_TABLE).insert(insertPayload);
+      error = retryResult.error;
+      if (!error) return;
+    }
+
+    const existing = await supabase
+      .from(PHOTOS_TABLE)
+      .select("id,storage_path")
+      .eq("id", photo.id)
+      .maybeSingle<{ id: string; storage_path: string | null }>();
+    if (existing.error) throw new AmbiguousPhotoSaveError();
+
+    if (existing.data?.id === photo.id && existing.data.storage_path === storagePath) {
+      // The idempotent retry found the exact row from an earlier committed
+      // request. Update only owner-editable metadata and require PostgREST to
+      // return that same row; `error: null` with zero rows is not success.
+      const retryResult = await supabase
+        .from(PHOTOS_TABLE)
+        .update({
+          place_id: photo.placeId,
+          caption: photo.caption,
+          tags: photo.tags,
+          shot_at_time_of_day: photo.shotAtTimeOfDay ?? null,
+          location_label: photo.locationLabel,
+        })
+        .eq("id", photo.id)
+        .select("id,storage_path")
+        .maybeSingle<{ id: string; storage_path: string | null }>();
+      if (
+        !retryResult.error &&
+        retryResult.data?.id === photo.id &&
+        retryResult.data.storage_path === storagePath
+      ) {
+        return;
+      }
+      if (retryResult.error) error = retryResult.error;
+    }
   }
+
+  if (error) throw new Error(`Unable to save the Oculi photo to Supabase: ${error.message}`);
+}
+
+class AmbiguousPhotoSaveError extends Error {
+  readonly preserveUploadedObject = true;
+
+  constructor() {
+    super("Oculi couldn't confirm whether this photo finished publishing. Refresh before trying again.");
+    this.name = "AmbiguousPhotoSaveError";
+  }
+}
+
+export function shouldPreserveUploadedPhotoObject(error: unknown): boolean {
+  return error instanceof AmbiguousPhotoSaveError && error.preserveUploadedObject;
 }
 
 export async function resetRemoteDemoState(stateOwnerId: string) {
@@ -570,22 +870,26 @@ export async function resetRemoteDemoState(stateOwnerId: string) {
   if (!supabase) return;
 
   const { error } = await supabase.from(STATE_TABLE).delete().eq("user_id", stateOwnerId);
-  if (error) console.warn("Unable to reset Oculi state in Supabase.", error.message);
+  if (error) throw new Error(`Unable to reset Oculi state in Supabase: ${error.message}`);
 
-  await Promise.all([
+  const relationResults = await Promise.all([
     supabase.from(SAVED_PLACES_TABLE).delete().eq("user_id", stateOwnerId),
     supabase.from(FOLLOWED_USERS_TABLE).delete().eq("user_id", stateOwnerId),
     supabase.from(LIKED_PHOTOS_TABLE).delete().eq("user_id", stateOwnerId),
     supabase.from(VIEWED_PHOTOS_TABLE).delete().eq("user_id", stateOwnerId),
-  ]).catch((error) => console.warn("Unable to reset Oculi user relations in Supabase.", error));
+  ]);
+  const relationError = relationResults.find((result) => result.error)?.error;
+  if (relationError) {
+    throw new Error(`Unable to reset Oculi user relations in Supabase: ${relationError.message}`);
+  }
 }
 
 /**
  * Uploads a photo file to the real owner's Storage path
  * (docs/demo-to-product-implementation.md item 3: retiring `user-guest` as
- * "you"). `ownerId` must be the caller's real, resolved auth uid (or the
- * pre-auth visitor id fallback) -- never the fictional `currentUserId` seed
- * persona -- so the object's path matches the owner-scoped read/update RLS
+ * "you"). `ownerId` must be the caller's real, resolved auth uid -- never
+ * the fictional `currentUserId` seed persona -- so the object's path matches
+ * the owner-scoped read/update RLS
  * policies on `storage.objects` (20260710000300_storage_lockdown_oculi_photos_writes.sql),
  * which key off the object's real `owner_id` (set automatically by Storage
  * from the uploader's session), not this path prefix. The path is still
@@ -593,37 +897,44 @@ export async function resetRemoteDemoState(stateOwnerId: string) {
  */
 export async function uploadPhotoFile(file: File, photoId: string, ownerId: string) {
   const supabase = getSupabaseBrowserClient();
-  if (!supabase) return null;
+  if (!supabase) throw new Error("Supabase is not configured for photo uploads.");
 
-  const { data: userData, error: userError } = await supabase.auth.getUser();
-  if (userError || !userData.user) {
-    console.warn("Unable to identify the Oculi photo owner.", userError?.message ?? "No active user.");
-    return null;
-  }
+  const extension = photoUploadExtension(file.type, file.size);
 
-  const extension = file.name.split(".").pop()?.toLowerCase() || "jpg";
-  const path = `${userData.user.id}/${photoId}.${extension}`;
+  const path = `${ownerId}/${photoId}.${extension}`;
   const { error } = await supabase.storage.from(PHOTO_BUCKET).upload(path, file, {
-    cacheControl: "31536000",
-    contentType: file.type || undefined,
+    // Keep CDN cache lifetime within the moderation signed-URL window. Token
+    // expiry and CDN cache expiry are independent in Supabase Storage.
+    cacheControl: String(PHOTO_SIGNED_URL_TTL_SECONDS),
+    contentType: file.type,
     upsert: true,
   });
 
   if (error) {
-    console.warn("Unable to upload Oculi photo to Supabase Storage.", error.message);
-    return null;
+    // A transport failure can arrive after Storage accepted the object. The
+    // UUID path is unique to this attempt, so a best-effort delete is safe
+    // whether the upload committed or not.
+    await deleteUploadedPhotoFile(path).catch((cleanupError) => {
+      console.warn("Unable to clean up an ambiguous Oculi Storage upload.", cleanupError);
+    });
+    throw new Error(`Unable to upload the Oculi photo: ${error.message}`);
   }
 
-  const { data } = supabase.storage.from(PHOTO_BUCKET).getPublicUrl(path);
-  return { publicUrl: data.publicUrl, path };
+  const { data, error: signedUrlError } = await supabase.storage
+    .from(PHOTO_BUCKET)
+    .createSignedUrl(path, PHOTO_SIGNED_URL_TTL_SECONDS);
+  if (signedUrlError) {
+    await deleteUploadedPhotoFile(path).catch((cleanupError) => {
+      console.warn("Unable to clean up an unsigned Oculi Storage upload.", cleanupError);
+    });
+    throw new Error(`Unable to create an Oculi photo display URL: ${signedUrlError.message}`);
+  }
+  return { signedUrl: data.signedUrl, storagePath: path };
 }
 
-export async function deleteUploadedPhotoFile(path: string) {
+export async function deleteUploadedPhotoFile(storagePath: string) {
   const supabase = getSupabaseBrowserClient();
   if (!supabase) return;
-
-  const { error } = await supabase.storage.from(PHOTO_BUCKET).remove([path]);
-  if (error) {
-    console.warn("Unable to clean up an unpublished Oculi photo.", error.message);
-  }
+  const { error } = await supabase.storage.from(PHOTO_BUCKET).remove([storagePath]);
+  if (error) throw new Error(`Unable to clean up the failed Oculi upload: ${error.message}`);
 }

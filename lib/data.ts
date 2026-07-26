@@ -23,7 +23,7 @@ export const users: User[] = [
     bio: "Guest photographer collecting public photo spots around the city.",
     homeArea: "San Francisco",
     followerCount: 0,
-    followingCount: 2
+    followingCount: 0
   },
   {
     id: "user-maya",
@@ -33,7 +33,7 @@ export const users: User[] = [
     bio: "Golden hour, glass reflections, city walks.",
     homeArea: "Hayes Valley",
     followerCount: 0,
-    followingCount: 212,
+    followingCount: 0,
     isInfluencer: true
   },
   {
@@ -44,7 +44,7 @@ export const users: User[] = [
     bio: "Street frames and fog-chasing routes.",
     homeArea: "Mission District",
     followerCount: 0,
-    followingCount: 305
+    followingCount: 0
   },
   {
     id: "user-nora",
@@ -54,7 +54,7 @@ export const users: User[] = [
     bio: "Landscape, architecture, and quiet corners.",
     homeArea: "Richmond",
     followerCount: 0,
-    followingCount: 188
+    followingCount: 0
   },
   {
     id: "user-jules",
@@ -64,7 +64,7 @@ export const users: User[] = [
     bio: "Portrait scout. Shade, color, clean backdrops.",
     homeArea: "Oakland",
     followerCount: 0,
-    followingCount: 332
+    followingCount: 0
   },
   {
     id: "user-lena",
@@ -74,7 +74,7 @@ export const users: User[] = [
     bio: "Neighborhood color, stairways, and small light pockets.",
     homeArea: "Noe Valley",
     followerCount: 0,
-    followingCount: 244
+    followingCount: 0
   },
   {
     id: "user-sam",
@@ -84,7 +84,7 @@ export const users: User[] = [
     bio: "Wide frames, rooftops, piers, and moving weather.",
     homeArea: "North Beach",
     followerCount: 0,
-    followingCount: 412,
+    followingCount: 0,
     isInfluencer: true
   },
   {
@@ -95,7 +95,7 @@ export const users: User[] = [
     bio: "Street portraits and architecture details.",
     homeArea: "Inner Sunset",
     followerCount: 0,
-    followingCount: 176
+    followingCount: 0
   },
   {
     id: "user-zoe",
@@ -105,7 +105,7 @@ export const users: User[] = [
     bio: "Gardens, quiet museums, and soft botanical light.",
     homeArea: "Inner Richmond",
     followerCount: 0,
-    followingCount: 298
+    followingCount: 0
   },
   {
     id: "user-marcus",
@@ -115,7 +115,7 @@ export const users: User[] = [
     bio: "Transit lines, long shadows, and downtown geometry.",
     homeArea: "SoMa",
     followerCount: 0,
-    followingCount: 221
+    followingCount: 0
   },
   {
     id: "user-ava",
@@ -125,7 +125,7 @@ export const users: User[] = [
     bio: "Coastal hikes, beaches, and weather that makes a frame.",
     homeArea: "Pacifica",
     followerCount: 0,
-    followingCount: 355,
+    followingCount: 0,
     isInfluencer: true
   },
   {
@@ -136,7 +136,7 @@ export const users: User[] = [
     bio: "Night color, neon, diners, and handheld street sets.",
     homeArea: "Lower Haight",
     followerCount: 0,
-    followingCount: 409
+    followingCount: 0
   },
   {
     id: "user-hannah",
@@ -146,7 +146,7 @@ export const users: User[] = [
     bio: "National parks, desert weather, and sunrise trailheads.",
     homeArea: "Denver",
     followerCount: 0,
-    followingCount: 428,
+    followingCount: 0,
     isInfluencer: true
   },
   {
@@ -157,7 +157,7 @@ export const users: User[] = [
     bio: "Big-city landmarks, rain reflections, and clean night color.",
     homeArea: "Brooklyn",
     followerCount: 0,
-    followingCount: 344
+    followingCount: 0
   },
   {
     id: "user-camila",
@@ -167,7 +167,7 @@ export const users: User[] = [
     bio: "Beaches, warm-weather streets, and handheld travel sets.",
     homeArea: "Miami Beach",
     followerCount: 0,
-    followingCount: 275
+    followingCount: 0
   },
   {
     id: "user-kenji",
@@ -177,7 +177,7 @@ export const users: User[] = [
     bio: "World landmarks, transit energy, and patient blue-hour frames.",
     homeArea: "Tokyo",
     followerCount: 0,
-    followingCount: 512,
+    followingCount: 0,
     isInfluencer: true
   }
 ];

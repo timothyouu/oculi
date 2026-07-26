@@ -16,9 +16,17 @@ const WIKIMEDIA_HOST = "upload.wikimedia.org";
  * whose path doesn't match the expected Commons layout.
  */
 export function deriveWikimediaCommonsUrl(imageUrl: string): string | null {
-  if (typeof imageUrl !== "string" || !imageUrl.includes(WIKIMEDIA_HOST)) return null;
+  if (typeof imageUrl !== "string") return null;
 
-  const match = imageUrl.match(/\/wikipedia\/commons\/(?:thumb\/)?[0-9a-f]\/[0-9a-f]{2}\/([^/]+)(?:\/.+)?$/i);
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(imageUrl);
+  } catch {
+    return null;
+  }
+  if (parsedUrl.protocol !== "https:" || parsedUrl.hostname !== WIKIMEDIA_HOST) return null;
+
+  const match = parsedUrl.pathname.match(/\/wikipedia\/commons\/(?:thumb\/)?[0-9a-f]\/[0-9a-f]{2}\/([^/]+)(?:\/.+)?$/i);
   if (!match) return null;
 
   const filename = match[1];
@@ -68,7 +76,17 @@ export function attributionLabel(attribution: PhotoAttribution): string {
  * `isOptimizerAllowedSrc` to fall back to `unoptimized` for sources we
  * can't vouch for (user-typed avatar URLs, blob:/data: upload previews).
  */
-const OPTIMIZER_ALLOWED_HOSTS = new Set(["upload.wikimedia.org", "xlzknvhiuhtcqmqrypqh.supabase.co"]);
+function configuredSupabaseHostname(): string | null {
+  const configuredUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!configuredUrl) return null;
+
+  try {
+    const url = new URL(configuredUrl);
+    return url.protocol === "https:" ? url.hostname : null;
+  } catch {
+    return null;
+  }
+}
 
 /** True when `src` is safe to run through the next/image optimizer: a local public asset or an allowlisted https host. */
 export function isOptimizerAllowedSrc(src: string): boolean {
@@ -76,7 +94,19 @@ export function isOptimizerAllowedSrc(src: string): boolean {
   if (src.startsWith("/")) return true;
   try {
     const url = new URL(src);
-    return url.protocol === "https:" && OPTIMIZER_ALLOWED_HOSTS.has(url.hostname);
+    const supabaseHostname = configuredSupabaseHostname();
+    const isSupabaseStorageObject =
+      supabaseHostname !== null &&
+      url.hostname === supabaseHostname &&
+      url.pathname.startsWith("/storage/v1/object/");
+
+    // Never seed Next's shared optimizer cache from Oculi Storage. This covers
+    // short-lived signed URLs and legacy public URLs during the rollout: an
+    // optimizer response can otherwise remain public after moderation rejects
+    // the source object or after the Storage signature expires.
+    if (isSupabaseStorageObject) return false;
+
+    return url.protocol === "https:" && url.hostname === WIKIMEDIA_HOST;
   } catch {
     return false;
   }

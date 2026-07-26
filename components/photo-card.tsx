@@ -1,8 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import { Heart, MapPin } from "lucide-react";
 import type { Photo, Place, User } from "../lib/types";
-import { ResilientImage } from "./resilient-image";
+import { ImageAttributionCredit, ResilientImage } from "./resilient-image";
 
 type PhotoCardProps = {
   photo: Photo;
@@ -37,6 +38,8 @@ export function PhotoCard({
   className,
   priority = false,
 }: PhotoCardProps) {
+  const [displayedImageSrc, setDisplayedImageSrc] = useState(photo.imageUrl);
+
   return (
     <article className={cx("overflow-hidden rounded-[10px] border border-[var(--line)] bg-[var(--paper-strong)] shadow-[0_18px_48px_rgba(39,34,27,0.08)]", className)}>
       <div className="group relative bg-zinc-100">
@@ -51,9 +54,16 @@ export function PhotoCard({
             alt={photo.caption || `Photo from ${place.name}`}
             fallbackSrc={place.coverPhotoUrl}
             priority={priority}
+            onResolvedSrcChange={setDisplayedImageSrc}
+            hideAttribution
             className="aspect-[3/2] w-full object-cover transition duration-500 group-hover:scale-[1.01]"
           />
         </button>
+        <ImageAttributionCredit
+          src={displayedImageSrc}
+          attribution={displayedImageSrc === photo.imageUrl ? photo.attribution : undefined}
+          className="absolute right-2 top-2 z-20"
+        />
 
         <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/72 via-black/18 to-transparent px-4 pb-4 pt-20">
           <div className="pointer-events-auto flex flex-wrap items-end justify-between gap-2">
@@ -97,7 +107,7 @@ export function PhotoCard({
             onClick={() => onTogglePhotoLike?.(photo.id)}
           >
             <Heart className={cx("size-4", isLiked && "fill-current")} aria-hidden="true" />
-            {photo.likeCount + (isLiked ? 1 : 0)}
+            {photo.likeCount}
           </button>
       </div>
     </article>

@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { Photo, Place, User } from "../lib/types";
 import { buildResumableQueue } from "../lib/discovery-queue";
-import { ResilientImage } from "./resilient-image";
+import { ImageAttributionCredit, ResilientImage } from "./resilient-image";
 
 const TUTORIAL_STORAGE_KEY = "oculi:has-seen-discover-tutorial";
 
@@ -79,6 +79,7 @@ export function DiscoverDeck({
     if (typeof window === "undefined") return true;
     return window.localStorage.getItem(TUTORIAL_STORAGE_KEY) !== "true";
   });
+  const [displayedActiveImageSrc, setDisplayedActiveImageSrc] = useState("");
   const appliedResumeRef = useRef(false);
   const lastRecordedViewRef = useRef("");
 
@@ -232,7 +233,7 @@ export function DiscoverDeck({
             )}
             aria-hidden="true"
           >
-            <ResilientImage src={item.photo.imageUrl} alt="" draggable={false} priority className="h-full w-full object-cover" />
+            <ResilientImage src={item.photo.imageUrl} alt="" hideAttribution draggable={false} priority className="h-full w-full object-cover" />
           </div>
         ))}
 
@@ -265,11 +266,22 @@ export function DiscoverDeck({
                 src={active.photo.imageUrl}
                 alt={active.photo.caption || `${active.place.name} preview`}
                 fallbackSrc={active.place.coverPhotoUrl}
+                onResolvedSrcChange={setDisplayedActiveImageSrc}
+                hideAttribution
                 draggable={false}
                 priority
                 className="aspect-[3/2] w-full object-cover transition duration-500 group-hover:scale-[1.01] max-sm:aspect-[4/5]"
               />
             </button>
+            <ImageAttributionCredit
+              src={displayedActiveImageSrc || active.photo.imageUrl}
+              attribution={
+                !displayedActiveImageSrc || displayedActiveImageSrc === active.photo.imageUrl
+                  ? active.photo.attribution
+                  : undefined
+              }
+              className="absolute right-3 top-3 z-20 sm:right-4 sm:top-4"
+            />
 
               <div className="absolute left-5 top-5 flex items-center gap-2 rounded-full border border-white/24 bg-black/32 px-3 py-2 text-xs font-semibold text-white shadow-soft backdrop-blur sm:left-7 sm:top-7">
                 {isSuggested ? "New post" : "Following"}

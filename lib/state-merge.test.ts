@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createInitialDemoState, DEFAULT_SAVED_PLACE_IDS } from "./storage";
-import { mergeDemoStates, selectSavedPlaceIdsToMigrate } from "./state-merge";
+import {
+  mergeDemoStates,
+  selectSavedPlaceIdsForCoordinatorReplay,
+  selectSavedPlaceIdsToMigrate,
+} from "./state-merge";
 import type { DemoState } from "./types";
 
 function baseState(overrides: Partial<DemoState> = {}): DemoState {
@@ -217,5 +221,46 @@ describe("selectSavedPlaceIdsToMigrate", () => {
     const toMigrate = selectSavedPlaceIdsToMigrate(merged, [], ["grace-cathedral"]);
 
     expect(toMigrate.sort()).toEqual(["grace-cathedral", "marshall-beach"]);
+  });
+});
+
+describe("selectSavedPlaceIdsForCoordinatorReplay", () => {
+  it("replays a fabricated default save as false so it never reaches saved_places", () => {
+    const [defaultPlaceId] = DEFAULT_SAVED_PLACE_IDS;
+
+    expect(
+      selectSavedPlaceIdsForCoordinatorReplay(
+        [defaultPlaceId],
+        [defaultPlaceId],
+        [],
+        [],
+      ),
+    ).toEqual([{ placeId: defaultPlaceId, selected: false }]);
+  });
+
+  it("preserves an explicit unsave for an already durable default place", () => {
+    const [defaultPlaceId] = DEFAULT_SAVED_PLACE_IDS;
+
+    expect(
+      selectSavedPlaceIdsForCoordinatorReplay(
+        [],
+        [defaultPlaceId],
+        [defaultPlaceId],
+        [],
+      ),
+    ).toEqual([{ placeId: defaultPlaceId, selected: false }]);
+  });
+
+  it("replays a durable-source-proven default save as true", () => {
+    const [defaultPlaceId] = DEFAULT_SAVED_PLACE_IDS;
+
+    expect(
+      selectSavedPlaceIdsForCoordinatorReplay(
+        [defaultPlaceId],
+        [defaultPlaceId],
+        [],
+        [defaultPlaceId],
+      ),
+    ).toEqual([{ placeId: defaultPlaceId, selected: true }]);
   });
 });

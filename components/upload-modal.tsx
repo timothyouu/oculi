@@ -24,7 +24,7 @@ type UploadModalProps = {
   places: Place[];
   initialPlaceId?: string;
   onClose: () => void;
-  onSubmit: (input: UploadPhotoInput) => void;
+  onSubmit: (input: UploadPhotoInput) => Promise<void> | void;
 };
 
 type GeoStatus = "idle" | "locating" | "found" | "denied";
@@ -54,6 +54,8 @@ export function UploadModal({ open, places, initialPlaceId, onClose, onSubmit }:
   const [metadataText, setMetadataText] = useState("");
   const [bestLight, setBestLight] = useState("Golden hour");
   const [tagsText, setTagsText] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
   const locationFieldRef = useRef<HTMLDivElement>(null);
 
   const selectedPlace = useMemo(() => places.find((place) => place.id === placeId), [places, placeId]);
@@ -162,30 +164,38 @@ export function UploadModal({ open, places, initialPlaceId, onClose, onSubmit }:
     }
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!file || !previewUrl || !placeId || !caption.trim()) return;
-    onSubmit({
-      file,
-      previewUrl,
-      placeId,
-      caption: caption.trim(),
-      metadataText: metadataText.trim() || undefined,
-      bestLight,
-      tags: tagsText
-        .split(",")
-        .map((tag) => tag.trim().replace(/^#/, ""))
-        .filter(Boolean),
-      usedCurrentLocation,
-      approximateLocationLabel: selectedPlace?.fuzzyLocationLabel,
-    });
-    setFile(null);
-    setPreviewUrl("");
-    setCaption("");
-    setMetadataText("");
-    setBestLight("Golden hour");
-    setTagsText("");
-    onClose();
+    if (isSubmitting || !file || !previewUrl || !placeId || !caption.trim()) return;
+    setIsSubmitting(true);
+    setSubmitError("");
+    try {
+      await onSubmit({
+        file,
+        previewUrl,
+        placeId,
+        caption: caption.trim(),
+        metadataText: metadataText.trim() || undefined,
+        bestLight,
+        tags: tagsText
+          .split(",")
+          .map((tag) => tag.trim().replace(/^#/, ""))
+          .filter(Boolean),
+        usedCurrentLocation,
+        approximateLocationLabel: selectedPlace?.fuzzyLocationLabel,
+      });
+      setFile(null);
+      setPreviewUrl("");
+      setCaption("");
+      setMetadataText("");
+      setBestLight("Golden hour");
+      setTagsText("");
+      onClose();
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "Couldn't publish this photo. Try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   const locationHint = geoStatus === "locating"
@@ -200,7 +210,11 @@ export function UploadModal({ open, places, initialPlaceId, onClose, onSubmit }:
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/42 p-0 backdrop-blur-sm sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="upload-title">
-      <form onSubmit={submit} className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-[24px] bg-[var(--paper-strong)] shadow-2xl sm:rounded-[12px]">
+      <form
+        onSubmit={submit}
+        aria-busy={isSubmitting}
+        className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-[24px] bg-[var(--paper-strong)] shadow-2xl sm:rounded-[12px]"
+      >
         <div className="flex items-center justify-between gap-4 px-7 pb-2 pt-7">
           <div>
             <h2 id="upload-title" className="text-3xl font-semibold text-[var(--ink)]">Add Photo</h2>
@@ -211,6 +225,7 @@ export function UploadModal({ open, places, initialPlaceId, onClose, onSubmit }:
             className="rounded-full p-2 text-[var(--ink)] outline-none transition hover:bg-[var(--chip)]"
             aria-label="Close upload modal"
             onClick={onClose}
+            disabled={isSubmitting}
           >
             <X className="size-5" aria-hidden="true" />
           </button>
@@ -239,7 +254,13 @@ export function UploadModal({ open, places, initialPlaceId, onClose, onSubmit }:
                 )}
                 {previewUrl ? <span className="absolute right-4 top-4 grid size-9 place-items-center rounded-full bg-white text-[var(--ink)]"><X className="size-5" /></span> : null}
               </span>
-              <input type="file" accept="image/*" className="sr-only" onChange={handleFileChange} required />
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,image/gif"
+                className="sr-only"
+                onChange={handleFileChange}
+                required
+              />
             </label>
 
             <div className="relative block" ref={locationFieldRef}>
@@ -356,16 +377,28 @@ export function UploadModal({ open, places, initialPlaceId, onClose, onSubmit }:
             </label>
 
             <div className="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)]">
-              <button type="button" className="h-12 rounded-lg border border-[var(--line)] bg-white text-base" onClick={onClose}>Cancel</button>
+              <button
+                type="button"
+                className="h-12 rounded-lg border border-[var(--line)] bg-white text-base disabled:cursor-not-allowed disabled:opacity-60"
+                onClick={onClose}
+                disabled={isSubmitting}
+              >
+                Cancel
+              </button>
             <button
               type="submit"
               className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[var(--moss)] px-4 text-base text-white outline-none transition hover:bg-[var(--moss-dark)] disabled:cursor-not-allowed disabled:bg-zinc-300"
-              disabled={!file || !caption.trim() || !placeId}
+              disabled={isSubmitting || !file || !caption.trim() || !placeId}
             >
               <Camera className="size-4" aria-hidden="true" />
-              Publish photo
+              {isSubmitting ? "Publishing…" : "Publish photo"}
             </button>
             </div>
+            {submitError ? (
+              <p role="alert" className="text-sm text-red-700">
+                {submitError}
+              </p>
+            ) : null}
         </div>
       </form>
     </div>

@@ -14,13 +14,6 @@ const nextConfig = {
         hostname: "upload.wikimedia.org",
         pathname: "/wikipedia/commons/**",
       },
-      // Real uploaded photos land in Supabase Storage's public bucket URL
-      // (lib/remote-state.ts `saveRemoteCatalogPhoto` -> oculi-photos bucket).
-      {
-        protocol: "https",
-        hostname: "xlzknvhiuhtcqmqrypqh.supabase.co",
-        pathname: "/storage/v1/object/public/**",
-      },
     ],
   },
 };

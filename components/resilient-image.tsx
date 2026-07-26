@@ -20,7 +20,46 @@ type ResilientImageProps = Omit<ImageProps, "src" | "alt" | "fill" | "width" | "
   hideAttribution?: boolean;
   onError?: (event: SyntheticEvent<HTMLImageElement>) => void;
   onLoad?: (event: SyntheticEvent<HTMLImageElement>) => void;
+  /** Reports the source actually being displayed after fallback handling. */
+  onResolvedSrcChange?: (src: string) => void;
 };
+
+type ImageAttributionCreditProps = {
+  src: string;
+  attribution?: PhotoAttribution | null;
+  className?: string;
+};
+
+/** Standalone credit for call sites where the image itself is inside a
+ * button. Rendering this as a sibling keeps the source link accessible
+ * without creating invalid nested interactive elements. */
+export function ImageAttributionCredit({
+  src,
+  attribution,
+  className = "absolute bottom-1 right-1 z-20",
+}: ImageAttributionCreditProps) {
+  const credit = attributionForPhoto(src, attribution);
+  if (!credit) return null;
+
+  return (
+    <span className={`pointer-events-none rounded bg-black/55 px-1.5 py-0.5 text-[10px] leading-none text-white/90 ${className}`}>
+      {credit.sourceUrl ? (
+        <a
+          href={credit.sourceUrl}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          className="pointer-events-auto underline-offset-2 hover:underline"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {attributionLabel(credit)}
+        </a>
+      ) : (
+        attributionLabel(credit)
+      )}
+    </span>
+  );
+}
 
 function resolveImageSrc(src: string | undefined, fallbackSrc: string) {
   if (typeof src === "string" && src.includes("source.unsplash.com")) return fallbackSrc;
@@ -30,6 +69,11 @@ function resolveImageSrc(src: string | undefined, fallbackSrc: string) {
 function extractObjectFitClass(className: string | undefined): string {
   const match = className?.match(/object-(cover|contain|fill|none|scale-down)/);
   return match ? match[0] : "object-cover";
+}
+
+function hasBasePositionClass(className: string | undefined): boolean {
+  const positionClasses = new Set(["static", "fixed", "absolute", "relative", "sticky"]);
+  return className?.split(/\s+/).some((classToken) => positionClasses.has(classToken)) ?? false;
 }
 
 /**
@@ -61,6 +105,7 @@ export function ResilientImage({
   hideAttribution = false,
   onError,
   onLoad,
+  onResolvedSrcChange,
   sizes = "100vw",
   loading = "eager",
   unoptimized,
@@ -90,11 +135,19 @@ export function ResilientImage({
 
   const resolvedSrc = broken ? fallbackSrc : currentSrc || fallbackSrc;
   const objectFitClass = extractObjectFitClass(className);
+  const displayedAttribution = broken ? null : attribution;
   const credit =
-    hideAttribution || !wideEnoughForCredit ? null : attributionForPhoto(resolvedSrc, attribution);
+    hideAttribution || !wideEnoughForCredit
+      ? null
+      : attributionForPhoto(resolvedSrc, displayedAttribution);
+  const defaultPositionClass = hasBasePositionClass(className) ? "" : "relative";
+
+  useEffect(() => {
+    onResolvedSrcChange?.(resolvedSrc);
+  }, [onResolvedSrcChange, resolvedSrc]);
 
   return (
-    <span ref={wrapperRef} className={`relative block overflow-hidden ${className ?? ""}`}>
+    <span ref={wrapperRef} className={`${defaultPositionClass} block overflow-hidden ${className ?? ""}`}>
       <Image
         {...props}
         src={resolvedSrc}
@@ -123,6 +176,8 @@ export function ResilientImage({
               target="_blank"
               rel="noopener noreferrer nofollow"
               className="pointer-events-auto underline-offset-2 hover:underline"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => event.stopPropagation()}
             >
               {attributionLabel(credit)}
             </a>

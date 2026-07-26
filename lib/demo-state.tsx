@@ -7,12 +7,26 @@ import {
   signInWithGoogleUpgrade,
   signOutToFreshAnonymousSession,
   type AuthUser,
+  type FreshAnonymousSessionResult,
   type GoogleUpgradeResult,
 } from "./auth-session";
+import {
+  adjustPhotoLikeCount,
+  adjustPlaceSaveCount,
+  adjustUserFollowerCount,
+  mergeVisiblePhotos,
+} from "./catalog-hydration";
 import { buildCurrentUser, buildVisibleUsers } from "./current-user";
 import { currentUserId } from "./data";
 import { createRetryScheduler, type PersistenceStatus, type RetryScheduler } from "./persistence-status";
-import { applyBootstrapState, type RelationKey } from "./bootstrap-merge";
+import {
+  applyBootstrapState,
+  buildBootstrapRelations,
+  mergeBootstrapStates,
+  preserveTouchedRelations,
+  relationsFromState,
+  type DemoStateKey,
+} from "./bootstrap-merge";
 import { relationsToMigrateUp } from "./relation-defaults";
 import {
   deleteUploadedPhotoFile,
@@ -20,20 +34,23 @@ import {
   loadLegacyRelationsFromStateRow,
   loadRemoteDemoCatalog,
   loadRemoteDemoState,
+  loadRemoteDemoStateWithPresence,
   loadRemoteUserRelations,
   markPhotoViewedRemote,
   resetRemoteDemoState,
   saveRemoteCatalogPhoto,
   saveRemoteDemoState,
   seedCatalog,
+  shouldPreserveUploadedPhotoObject,
   setFollowedUserRemote,
   setLikedPhotoRemote,
   setSavedPlaceRemote,
   uploadPhotoFile,
+  PHOTO_SIGNED_URL_REFRESH_MS,
+  type RemoteCatalogLoad,
   type UserRelations,
 } from "./remote-state";
 import { sortTopPlaces } from "./scoring";
-import { mergeDemoStates, selectSavedPlaceIdsToMigrate, unionPreserveOrder } from "./state-merge";
 import {
   createInitialDemoState,
   getDemoVisitorId,
@@ -41,6 +58,10 @@ import {
   resetLocalDemoState,
   saveLocalDemoState,
 } from "./storage";
+import {
+  selectSavedPlaceIdsForCoordinatorReplay,
+  selectSavedPlaceIdsToMigrate,
+} from "./state-merge";
 import type { AddPhotoInput, Area, DemoState, EditableProfile, Photo, Place, User } from "./types";
 
 type DemoContextValue = {
@@ -58,15 +79,20 @@ type DemoContextValue = {
   likedPhotoIds: string[];
   isRemoteBacked: boolean;
   hasLoadedRemoteState: boolean;
+  hasLoadedRemoteCatalog: boolean;
+  catalogLoadError: string | null;
+  accountTransitionError: string | null;
   persistenceStatus: PersistenceStatus | null;
   retryPersistence: () => void;
   /** The real Supabase auth identity backing state persistence (owner id of
-   * the `oculi_demo_states` row), distinct from the fictional demo profile
-   * (`currentUserId`/`currentUser` above). Null when Supabase isn't
-   * configured or auth bootstrap hasn't finished/failed. */
+   * the `oculi_demo_states` row). Null when Supabase isn't configured or
+   * auth bootstrap hasn't finished/failed. */
   authUser: AuthUser | null;
   signInWithGoogle: () => Promise<GoogleUpgradeResult>;
-  signOutOfAccount: () => Promise<void>;
+  signOutOfAccount: () => Promise<
+    | { ok: true; authUser: AuthUser }
+    | { ok: false; signedOut: boolean; error: string }
+  >;
   recordPhotoView: (photo: Photo, discoveryActiveIndex?: number) => void;
   recordPlaceView: (placeId: string, discoveryActiveIndex?: number) => void;
   toggleSavedPlace: (placeId: string) => void;
@@ -77,7 +103,7 @@ type DemoContextValue = {
   togglePhotoLike: (photoId: string) => void;
   updateProfile: (profile: EditableProfile) => void;
   addPhoto: (input: AddPhotoInput) => Promise<Photo>;
-  resetDemoState: () => void;
+  resetDemoState: () => Promise<void>;
 };
 
 const DemoStateContext = createContext<DemoContextValue | null>(null);
@@ -94,12 +120,79 @@ function makeId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function mergePhotos(uploadedPhotos: Photo[], catalogPhotos: Photo[]) {
-  const photosById = new Map<string, Photo>();
-  [...catalogPhotos, ...uploadedPhotos].forEach((photo) => photosById.set(photo.id, photo));
-  return Array.from(photosById.values()).sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-  );
+function emptyRelations(): UserRelations {
+  return { savedPlaceIds: [], followedUserIds: [], likedPhotoIds: [], viewedPhotoIds: [] };
+}
+
+type RelationSets = { [K in keyof UserRelations]: Set<string> };
+type ExplicitRelationSets = Pick<RelationSets, "savedPlaceIds" | "followedUserIds" | "likedPhotoIds">;
+
+function relationSets(relations: UserRelations = emptyRelations()): RelationSets {
+  return {
+    savedPlaceIds: new Set(relations.savedPlaceIds),
+    followedUserIds: new Set(relations.followedUserIds),
+    likedPhotoIds: new Set(relations.likedPhotoIds),
+    viewedPhotoIds: new Set(relations.viewedPhotoIds),
+  };
+}
+
+function explicitRelationSets(): ExplicitRelationSets {
+  return {
+    savedPlaceIds: new Set(),
+    followedUserIds: new Set(),
+    likedPhotoIds: new Set(),
+  };
+}
+
+function applyExplicitRelationIntent(
+  counted: RelationSets,
+  current: DemoState,
+  explicit: ExplicitRelationSets,
+) {
+  (Object.keys(explicit) as Array<keyof ExplicitRelationSets>).forEach((key) => {
+    const selectedIds = new Set(current[key]);
+    explicit[key].forEach((id) => {
+      if (selectedIds.has(id)) counted[key].add(id);
+      else counted[key].delete(id);
+    });
+  });
+}
+
+function applyDurableExplicitTruth(
+  merged: UserRelations,
+  durable: UserRelations,
+  explicit: ExplicitRelationSets,
+): UserRelations {
+  const next: UserRelations = {
+    savedPlaceIds: [...merged.savedPlaceIds],
+    followedUserIds: [...merged.followedUserIds],
+    likedPhotoIds: [...merged.likedPhotoIds],
+    viewedPhotoIds: [...merged.viewedPhotoIds],
+  };
+
+  (Object.keys(explicit) as Array<keyof ExplicitRelationSets>).forEach((key) => {
+    const nextIds = new Set(next[key]);
+    const durableIds = new Set(durable[key]);
+    explicit[key].forEach((id) => {
+      if (durableIds.has(id)) nextIds.add(id);
+      else nextIds.delete(id);
+    });
+    next[key] = Array.from(nextIds);
+  });
+  return next;
+}
+
+function durableSavedPlaceProofIds(...sources: ReadonlyArray<readonly string[]>): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  sources.forEach((ids) => {
+    ids.forEach((id) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      result.push(id);
+    });
+  });
+  return result;
 }
 
 function recordPlaceViewInState(
@@ -142,56 +235,169 @@ function recordPlaceViewInState(
 // new per-entity table rows -- unioned together so nothing already
 // saved/followed/liked/viewed is lost.
 
-function relationsFromState(state: DemoState): UserRelations {
+type RelationWriteCoordinator = {
+  pending: Map<string, Promise<RelationWriteResult>>;
+  version: number;
+};
+
+type RelationWriteResult = "success" | "skipped" | "failed";
+
+function waitForRetry(delayMs: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+}
+
+function enqueueRelationWrite(
+  coordinator: RelationWriteCoordinator,
+  key: string,
+  write: () => Promise<boolean | void>,
+): Promise<RelationWriteResult> {
+  coordinator.version += 1;
+  const previous = coordinator.pending.get(key) ?? Promise.resolve<RelationWriteResult>("success");
+  const next = previous.then(async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const wrote = await write();
+        return wrote === false ? "skipped" : "success";
+      } catch (error) {
+        lastError = error;
+        if (attempt < 2) await waitForRetry(attempt === 0 ? 150 : 400);
+      }
+    }
+    console.warn("Unable to persist an Oculi relation change after retries.", lastError);
+    return "failed";
+  });
+
+  coordinator.pending.set(key, next);
+  void next.then(() => {
+    if (coordinator.pending.get(key) === next) coordinator.pending.delete(key);
+  });
+  return next;
+}
+
+async function drainRelationWrites(coordinator: RelationWriteCoordinator): Promise<void> {
+  while (coordinator.pending.size > 0) {
+    await Promise.all(Array.from(coordinator.pending.values()));
+  }
+}
+
+async function loadRelationsAfterRelationWrites(
+  ownerId: string,
+  coordinator: RelationWriteCoordinator,
+): Promise<UserRelations> {
+  while (true) {
+    await drainRelationWrites(coordinator);
+    const versionAtStart = coordinator.version;
+    const relations = await loadRemoteUserRelations(ownerId);
+    if (versionAtStart === coordinator.version) return relations;
+  }
+}
+
+/** Loads aggregate counts only after queued relation writes have settled.
+ * If an interaction lands while the catalog request is in flight, retry so
+ * the response cannot overwrite the newer optimistic count with stale data. */
+async function loadCatalogAfterRelationWrites(coordinator: RelationWriteCoordinator) {
+  while (true) {
+    await drainRelationWrites(coordinator);
+    const versionAtStart = coordinator.version;
+    const remoteCatalog = await loadRemoteDemoCatalog();
+    if (versionAtStart === coordinator.version) return remoteCatalog;
+  }
+}
+
+function fallbackCatalogLoad(error?: unknown): RemoteCatalogLoad {
   return {
-    savedPlaceIds: state.savedPlaceIds,
-    followedUserIds: state.followedUserIds,
-    likedPhotoIds: state.likedPhotoIds,
-    viewedPhotoIds: state.viewedPhotoIds,
+    catalog: seedCatalog,
+    authoritative: false,
+    errorMessage: error instanceof Error ? error.message : "Unable to load the database catalog.",
   };
 }
 
-function unionAllRelations(sources: UserRelations[]): UserRelations {
-  return sources.reduce<UserRelations>(
-    (acc, next) => ({
-      savedPlaceIds: unionPreserveOrder(acc.savedPlaceIds, next.savedPlaceIds),
-      followedUserIds: unionPreserveOrder(acc.followedUserIds, next.followedUserIds),
-      likedPhotoIds: unionPreserveOrder(acc.likedPhotoIds, next.likedPhotoIds),
-      viewedPhotoIds: unionPreserveOrder(acc.viewedPhotoIds, next.viewedPhotoIds),
-    }),
-    { savedPlaceIds: [], followedUserIds: [], likedPhotoIds: [], viewedPhotoIds: [] },
-  );
-}
-
 /** Migrate-up: makes sure every reconciled relation id is durably present in
- * the owner's per-entity tables (idempotent upserts/no-ops for ids already
- * there), so future loads read the same data straight from the tables
- * without needing this reconciliation pass again. Fire-and-forget -- each
- * underlying call already swallows its own errors with a console.warn.
- *
- * `otherDurableSavedPlaceIds` gates the seed-default saved places (see
- * `lib/state-merge.ts` `selectSavedPlaceIdsToMigrate`) so a fresh visitor's
- * fabricated "starts with 4 saves" demo flavor never gets written into the
- * durable `saved_places` table -- only ids proven by a real durable source
- * (existing table rows, either identity's) migrate up. */
+ * the owner's per-entity tables. Writes share the same per-entity queue as
+ * live toggles, so a later user action always wins over bootstrap migration. */
 function reconcileOwnedRelations(
   ownerId: string,
   merged: UserRelations,
   existing: UserRelations,
+  coordinator: RelationWriteCoordinator,
   otherDurableSavedPlaceIds: string[] = [],
-) {
-  selectSavedPlaceIdsToMigrate(merged.savedPlaceIds, existing.savedPlaceIds, otherDurableSavedPlaceIds).forEach(
-    (placeId) => setSavedPlaceRemote(ownerId, placeId, true),
-  );
-  merged.followedUserIds
-    .filter((id) => !existing.followedUserIds.includes(id))
-    .forEach((userId) => setFollowedUserRemote(ownerId, userId, true));
-  merged.likedPhotoIds
-    .filter((id) => !existing.likedPhotoIds.includes(id))
-    .forEach((photoId) => setLikedPhotoRemote(ownerId, photoId, true));
-  merged.viewedPhotoIds
-    .filter((id) => !existing.viewedPhotoIds.includes(id))
-    .forEach((photoId) => markPhotoViewedRemote(ownerId, photoId));
+): Promise<void> {
+  const writes = [
+    ...selectSavedPlaceIdsToMigrate(
+      merged.savedPlaceIds,
+      existing.savedPlaceIds,
+      otherDurableSavedPlaceIds,
+    )
+      .map((placeId) =>
+        enqueueRelationWrite(coordinator, `saved:${placeId}`, () =>
+          setSavedPlaceRemote(ownerId, placeId, true),
+        ),
+      ),
+    ...merged.followedUserIds
+      .filter((id) => !existing.followedUserIds.includes(id))
+      .map((userId) =>
+        enqueueRelationWrite(coordinator, `followed:${userId}`, () =>
+          setFollowedUserRemote(ownerId, userId, true),
+        ),
+      ),
+    ...merged.likedPhotoIds
+      .filter((id) => !existing.likedPhotoIds.includes(id))
+      .map((photoId) =>
+        enqueueRelationWrite(coordinator, `liked:${photoId}`, () =>
+          setLikedPhotoRemote(ownerId, photoId, true),
+        ),
+      ),
+    ...merged.viewedPhotoIds
+      .filter((id) => !existing.viewedPhotoIds.includes(id))
+      .map((photoId) =>
+        enqueueRelationWrite(coordinator, `viewed:${photoId}`, () =>
+          markPhotoViewedRemote(ownerId, photoId),
+        ),
+      ),
+  ];
+
+  return Promise.all(writes).then(() => undefined);
+}
+
+function replayExplicitRelations(
+  ownerId: string,
+  current: DemoState,
+  explicit: ExplicitRelationSets,
+  coordinator: RelationWriteCoordinator,
+  existingSavedPlaceIds: string[] = [],
+  otherDurableSavedPlaceIds: string[] = [],
+): Promise<void> {
+  const writes: Array<Promise<RelationWriteResult>> = [];
+  selectSavedPlaceIdsForCoordinatorReplay(
+    current.savedPlaceIds,
+    explicit.savedPlaceIds,
+    existingSavedPlaceIds,
+    otherDurableSavedPlaceIds,
+  ).forEach(({ placeId, selected }) => {
+    writes.push(
+      enqueueRelationWrite(coordinator, `saved:${placeId}`, () =>
+        setSavedPlaceRemote(ownerId, placeId, selected),
+      ),
+    );
+  });
+  explicit.followedUserIds.forEach((userId) => {
+    const selected = current.followedUserIds.includes(userId);
+    writes.push(
+      enqueueRelationWrite(coordinator, `followed:${userId}`, () =>
+        setFollowedUserRemote(ownerId, userId, selected),
+      ),
+    );
+  });
+  explicit.likedPhotoIds.forEach((photoId) => {
+    const selected = current.likedPhotoIds.includes(photoId);
+    writes.push(
+      enqueueRelationWrite(coordinator, `liked:${photoId}`, () =>
+        setLikedPhotoRemote(ownerId, photoId, selected),
+      ),
+    );
+  });
+  return Promise.all(writes).then(() => undefined);
 }
 
 type PersistPayload = { state: DemoState; ownerId: string };
@@ -209,6 +415,9 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
   // the network, per docs/demo-to-product-implementation.md item 10 step 2.
   const [catalog, setCatalog] = useState(seedCatalog);
   const [hasLoadedRemoteState, setHasLoadedRemoteState] = useState(false);
+  const [hasLoadedRemoteCatalog, setHasLoadedRemoteCatalog] = useState(false);
+  const [catalogLoadError, setCatalogLoadError] = useState<string | null>(null);
+  const [accountTransitionError, setAccountTransitionError] = useState<string | null>(null);
   const [stateOwnerId, setStateOwnerId] = useState(currentUserId);
   const [persistenceStatus, setPersistenceStatus] = useState<PersistenceStatus | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -230,27 +439,45 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
     return () => scheduler?.dispose();
   }, []);
 
-  // Tracks the exact state object last handed to a save (immediate or
-  // debounced) so the two paths can't both fire for the same change --
-  // see the `persistStateNow` / debounce-effect note below
-  // (docs/demo-to-product-audit.md item 6's folded-in double-write bug).
-  const lastPersistedStateRef = useRef<DemoState | null>(null);
+  const stateRef = useRef(state);
+  const hasLoadedLocalStateRef = useRef(false);
 
-  // Relations the user has explicitly acted on since mount. A late-resolving
-  // bootstrap hydration must not clobber these with the (stale) relation set
-  // it fetched before the action happened — see lib/bootstrap-merge.ts.
-  const userTouchedRelationsRef = useRef<Set<RelationKey>>(new Set());
+  // Every DemoState key the visitor has explicitly changed since mount. A
+  // late bootstrap must preserve profile edits, uploads and activity just as
+  // carefully as relation toggles (see lib/bootstrap-merge.ts).
+  const userTouchedStateRef = useRef<Set<DemoStateKey>>(new Set());
+  const relationWritesRef = useRef<RelationWriteCoordinator>({ pending: new Map(), version: 0 });
+  const countedRelationsRef = useRef<RelationSets>(relationSets());
+  const confirmedRelationsRef = useRef<RelationSets>(relationSets());
+  const hasResolvedCountedRelationsRef = useRef(false);
+  const explicitRelationIdsRef = useRef<ExplicitRelationSets>(explicitRelationSets());
+  const relationIntentVersionsRef = useRef<Map<string, number>>(new Map());
+  const identityGenerationRef = useRef(0);
+  const isChangingIdentityRef = useRef(false);
+  const recoveringOwnerIdRef = useRef<string | null>(null);
+  const canPersistRemoteStateRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
+    const identityGeneration = identityGenerationRef.current;
+    const isStale = () => cancelled || identityGeneration !== identityGenerationRef.current;
 
     if (!isRemoteStateEnabled()) {
       // Graceful degradation: no Supabase config at all, keep the original
       // client-generated visitor id + localStorage-only flow untouched.
       setStateOwnerId(getDemoVisitorId());
-      setState(loadLocalDemoState());
+      const localState = loadLocalDemoState();
+      hasLoadedLocalStateRef.current = true;
+      stateRef.current = localState;
+      setState(localState);
       setCatalog(seedCatalog);
+      setCatalogLoadError(null);
+      canPersistRemoteStateRef.current = false;
+      countedRelationsRef.current = relationSets();
+      confirmedRelationsRef.current = relationSets();
+      hasResolvedCountedRelationsRef.current = true;
       setHasLoadedRemoteState(true);
+      setHasLoadedRemoteCatalog(true);
       return;
     }
 
@@ -258,30 +485,31 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
       // Anonymous-first bootstrap: every visitor gets a real Supabase auth
       // session (anonymous if they haven't signed in), no login wall.
       const session = await ensureAuthSession();
-      if (cancelled) return;
+      if (isStale()) return;
 
       if (!session) {
-        // Auth bootstrap itself failed (e.g. anonymous sign-in rejected) -
-        // fall back to the pre-auth visitor-id-keyed remote flow so
-        // persistence still degrades gracefully instead of breaking. Still
-        // reconciles relations from the per-entity tables (unioned with
-        // whatever the legacy state blob has) for the same reason the
-        // authenticated branch below does.
+        // Without an authenticated session the owner-scoped state/relation
+        // tables cannot be read under RLS. Keep the browser's local state
+        // intact instead of converting those expected RLS failures into demo
+        // defaults and overwriting real local edits.
         const visitorId = getDemoVisitorId();
+        const localState = loadLocalDemoState();
+        hasLoadedLocalStateRef.current = true;
         setStateOwnerId(visitorId);
         setAuthUser(null);
-        Promise.all([
-          loadRemoteDemoState(visitorId).catch((error) => {
-            console.warn("Unable to hydrate Oculi state from Supabase.", error);
-            return createInitialDemoState();
-          }),
-          loadRemoteUserRelations(visitorId),
-        ]).then(([remoteState, tableRelations]) => {
-          if (cancelled) return;
-          const mergedRelations = unionAllRelations([relationsFromState(remoteState), tableRelations]);
-          setState((prev) => applyBootstrapState(prev, remoteState, mergedRelations, userTouchedRelationsRef.current));
-          setHasLoadedRemoteState(true);
-        });
+        canPersistRemoteStateRef.current = false;
+        countedRelationsRef.current = relationSets();
+        confirmedRelationsRef.current = relationSets();
+        hasResolvedCountedRelationsRef.current = false;
+        const next = applyBootstrapState(
+          stateRef.current,
+          localState,
+          relationsFromState(localState),
+          userTouchedStateRef.current,
+        );
+        stateRef.current = next;
+        setState(next);
+        setHasLoadedRemoteState(true);
       } else {
         const ownerId = session.user.id;
         setStateOwnerId(ownerId);
@@ -292,85 +520,123 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
         // by the legacy client-generated `visitor-<uuid>` id.
         const legacyVisitorId = getDemoVisitorId();
         const localState = loadLocalDemoState();
+        hasLoadedLocalStateRef.current = true;
         const hasLegacyVisitor = Boolean(legacyVisitorId && legacyVisitorId !== ownerId);
 
+        let ownedRemoteStateFailed = false;
         const [
-          ownedRemoteState,
-          legacyRemoteState,
+          ownedRemoteLoad,
+          legacyRemoteLoad,
           ownedTableRelations,
           legacyTableRelations,
           ownedLegacyBlobRelations,
           legacyBlobRelations,
         ] = await Promise.all([
-          loadRemoteDemoState(ownerId).catch((error) => {
+          loadRemoteDemoStateWithPresence(ownerId).catch((error) => {
             console.warn("Unable to hydrate Oculi state from Supabase.", error);
-            return createInitialDemoState();
+            ownedRemoteStateFailed = true;
+            return { state: createInitialDemoState(), rowExists: false };
           }),
           hasLegacyVisitor
-            ? loadRemoteDemoState(legacyVisitorId).catch(() => createInitialDemoState())
-            : Promise.resolve(createInitialDemoState()),
+            ? loadRemoteDemoStateWithPresence(legacyVisitorId).catch(() => ({
+                state: createInitialDemoState(),
+                rowExists: false,
+              }))
+            : Promise.resolve({ state: createInitialDemoState(), rowExists: false }),
           loadRemoteUserRelations(ownerId),
-          hasLegacyVisitor ? loadRemoteUserRelations(legacyVisitorId) : Promise.resolve(relationsFromState(createInitialDemoState())),
+          hasLegacyVisitor
+            ? loadRemoteUserRelations(legacyVisitorId)
+            : Promise.resolve(emptyRelations()),
           loadLegacyRelationsFromStateRow(ownerId),
           hasLegacyVisitor
             ? loadLegacyRelationsFromStateRow(legacyVisitorId)
-            : Promise.resolve(relationsFromState(createInitialDemoState())),
+            : Promise.resolve(emptyRelations()),
         ]);
 
-        if (cancelled) return;
+        if (isStale()) return;
 
-        const priorState = mergeDemoStates(localState, legacyRemoteState);
-        const mergedState = mergeDemoStates(priorState, ownedRemoteState);
+        const mergedState = mergeBootstrapStates({
+          localState,
+          legacyRemote: legacyRemoteLoad,
+          ownedRemote: ownedRemoteLoad,
+        });
 
-        const mergedRelations = unionAllRelations([
-          relationsFromState(localState),
-          relationsFromState(legacyRemoteState),
-          relationsFromState(ownedRemoteState),
+        const mergedRelations = buildBootstrapRelations({
+          localState,
           legacyBlobRelations,
-          ownedLegacyBlobRelations,
+          ownedBlobRelations: ownedLegacyBlobRelations,
           legacyTableRelations,
           ownedTableRelations,
-        ]);
-
-        let finalState: DemoState = {
-          ...mergedState,
-          savedPlaceIds: mergedRelations.savedPlaceIds,
-          followedUserIds: mergedRelations.followedUserIds,
-          likedPhotoIds: mergedRelations.likedPhotoIds,
-          viewedPhotoIds: mergedRelations.viewedPhotoIds,
-        };
-
-        setState((prev) => {
-          finalState = applyBootstrapState(prev, mergedState, mergedRelations, userTouchedRelationsRef.current);
-          return finalState;
         });
-        setHasLoadedRemoteState(true);
+        const reconciledRelations = preserveTouchedRelations(
+          mergedRelations,
+          stateRef.current,
+          userTouchedStateRef.current,
+        );
+        const bootstrappedState = applyBootstrapState(
+          stateRef.current,
+          mergedState,
+          reconciledRelations,
+          userTouchedStateRef.current,
+        );
+        const next: DemoState = {
+          ...bootstrappedState,
+          uploadedPhotos: bootstrappedState.uploadedPhotos.map((photo) =>
+            photo.userId === legacyVisitorId ? { ...photo, userId: ownerId } : photo,
+          ),
+        };
+        stateRef.current = next;
+        setState(next);
+        saveLocalDemoState(next);
 
         // Make the reconciled relations durable in the owner's per-entity
-        // tables going forward (idempotent, fire-and-forget) -- but never
+        // tables going forward (idempotent) -- but never
         // migrate up saved/followed relations that are still exactly the
         // untouched demo defaults (docs/demo-to-product-implementation.md
         // item 1 / LOOP.md Task 6a). Local state keeps showing the demo
-        // defaults either way (`finalState` above is untouched); this only
-        // gates what becomes a durable, publicly-counted row.
-        reconcileOwnedRelations(ownerId, relationsToMigrateUp(mergedRelations), ownedTableRelations);
-
-        if (JSON.stringify(finalState) !== JSON.stringify(ownedRemoteState)) {
-          saveRemoteDemoState(finalState, ownerId).catch((error) => {
-            console.warn("Unable to persist merged Oculi state to Supabase.", error);
-          });
-        }
+        // defaults either way; this only gates what becomes a durable,
+        // publicly-counted row.
+        const migratedRelations = relationsToMigrateUp(reconciledRelations);
+        const bootstrapSavedPlaceProofIds = durableSavedPlaceProofIds(
+          legacyTableRelations.savedPlaceIds,
+          ownedLegacyBlobRelations.savedPlaceIds,
+          legacyBlobRelations.savedPlaceIds,
+        );
+        await reconcileOwnedRelations(
+          ownerId,
+          { ...migratedRelations, savedPlaceIds: reconciledRelations.savedPlaceIds },
+          ownedTableRelations,
+          relationWritesRef.current,
+          bootstrapSavedPlaceProofIds,
+        );
+        const durableOwnedRelations = await loadRelationsAfterRelationWrites(
+          ownerId,
+          relationWritesRef.current,
+        );
+        if (isStale()) return;
+        countedRelationsRef.current = relationSets(durableOwnedRelations);
+        confirmedRelationsRef.current = relationSets(durableOwnedRelations);
+        canPersistRemoteStateRef.current = !ownedRemoteStateFailed;
+        if (ownedRemoteStateFailed) setPersistenceStatus("failed");
+        setHasLoadedRemoteState(true);
       }
 
-      loadRemoteDemoCatalog()
-        .catch((error) => {
+      const remoteCatalog = await loadCatalogAfterRelationWrites(relationWritesRef.current).catch(
+        (error) => {
           console.warn("Unable to hydrate Oculi catalog from Supabase.", error);
-          return seedCatalog;
-        })
-        .then((remoteCatalog) => {
-          if (cancelled) return;
-          setCatalog(remoteCatalog);
-        });
+          return fallbackCatalogLoad(error);
+        },
+      );
+      if (isStale()) return;
+      applyExplicitRelationIntent(
+        countedRelationsRef.current,
+        stateRef.current,
+        explicitRelationIdsRef.current,
+      );
+      hasResolvedCountedRelationsRef.current = true;
+      setCatalog(remoteCatalog.catalog);
+      setCatalogLoadError(remoteCatalog.authoritative ? null : remoteCatalog.errorMessage ?? "Catalog unavailable.");
+      setHasLoadedRemoteCatalog(true);
     })();
 
     return () => {
@@ -378,38 +644,160 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Debounced whole-state save (for the remaining scalar/session fields --
-  // relations are now persisted via their own granular calls, see the
-  // toggle/record actions below). Skips re-saving a `state` object that
-  // `persistStateNow` already just saved synchronously, so the two paths
-  // never both fire for the same change (docs/demo-to-product-audit.md item
-  // 6's folded-in double-write bug: previously `persistStateNow` plus this
-  // effect both fired for the same state transition, writing the same
-  // payload to Supabase twice).
+  // Debounced whole-state save for the remaining scalar/session fields.
+  // Relations are persisted through their granular table calls below.
   useEffect(() => {
     if (!hasLoadedRemoteState) return;
-    if (lastPersistedStateRef.current === state) return;
 
     const timeout = window.setTimeout(() => {
-      lastPersistedStateRef.current = state;
-      saveLocalDemoState(state);
-      if (isRemoteStateEnabled()) schedulerRef.current?.run({ state, ownerId: stateOwnerId });
+      if (
+        isRemoteStateEnabled() &&
+        authUser &&
+        canPersistRemoteStateRef.current &&
+        !isChangingIdentityRef.current
+      ) {
+        schedulerRef.current?.run({ state, ownerId: authUser.id });
+      }
     }, 350);
 
     return () => window.clearTimeout(timeout);
-  }, [hasLoadedRemoteState, state, stateOwnerId]);
+  }, [authUser, hasLoadedRemoteState, state]);
+
+  // Signed private-photo URLs are intentionally short-lived for moderation.
+  // Refresh the catalog before expiry and whenever a backgrounded tab becomes
+  // visible again; otherwise a long-lived page would eventually hand newly
+  // mounted images an expired bearer URL.
+  useEffect(() => {
+    if (!isRemoteStateEnabled() || !hasLoadedRemoteCatalog) return;
+    let cancelled = false;
+    const generation = identityGenerationRef.current;
+
+    const refresh = async () => {
+      if (isChangingIdentityRef.current) return;
+      const refreshed = await loadCatalogAfterRelationWrites(relationWritesRef.current).catch(
+        (error) => fallbackCatalogLoad(error),
+      );
+      if (cancelled || generation !== identityGenerationRef.current) return;
+      setCatalog(refreshed.catalog);
+      setCatalogLoadError(
+        refreshed.authoritative ? null : refreshed.errorMessage ?? "Catalog unavailable.",
+      );
+    };
+    const interval = window.setInterval(() => void refresh(), PHOTO_SIGNED_URL_REFRESH_MS);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [authUser?.id, hasLoadedRemoteCatalog]);
 
   const value = useMemo<DemoContextValue>(() => {
-    const persistStateNow = (next: DemoState) => {
-      lastPersistedStateRef.current = next;
-      saveLocalDemoState(next);
-      if (isRemoteStateEnabled()) schedulerRef.current?.run({ state: next, ownerId: stateOwnerId });
+    // Descendant passive effects run before this provider's bootstrap
+    // effect. Read localStorage on the first action so a deep-linked view
+    // cannot record against createInitialDemoState and overwrite an
+    // explicit local unsave before bootstrap reads it.
+    const currentState = () => {
+      if (!hasLoadedLocalStateRef.current) {
+        stateRef.current = loadLocalDemoState();
+        hasLoadedLocalStateRef.current = true;
+      }
+      return stateRef.current;
     };
-    const update = (fn: (state: DemoState) => DemoState) =>
-      setState((prev) => {
-        const next = fn(prev);
-        return next;
+    const updateImmediately = (fn: (state: DemoState) => DemoState) => {
+      const next = fn(currentState());
+      stateRef.current = next;
+      setState(next);
+      // Browser-local durability should not depend on the 350ms remote
+      // debounce; a quick reload immediately after an unsave/edit must keep
+      // the action. The debounced effect still handles the remote scalar row.
+      saveLocalDemoState(next);
+    };
+    const markTouched = (...keys: DemoStateKey[]) => {
+      keys.forEach((key) => userTouchedStateRef.current.add(key));
+    };
+    const optimisticRelationDelta = (
+      key: keyof ExplicitRelationSets,
+      id: string,
+      selected: boolean,
+    ): number | null => {
+      explicitRelationIdsRef.current[key].add(id);
+      if (!hasResolvedCountedRelationsRef.current) return null;
+
+      const countedIds = countedRelationsRef.current[key];
+      const wasCounted = countedIds.has(id);
+      if (selected) countedIds.add(id);
+      else countedIds.delete(id);
+      return wasCounted === selected ? 0 : selected ? 1 : -1;
+    };
+    const nextRelationIntentVersion = (writeKey: string) => {
+      const nextVersion = (relationIntentVersionsRef.current.get(writeKey) ?? 0) + 1;
+      relationIntentVersionsRef.current.set(writeKey, nextVersion);
+      return nextVersion;
+    };
+    const finishRelationWrite = (
+      writeKey: string,
+      key: keyof ExplicitRelationSets,
+      id: string,
+      selected: boolean,
+      intentVersion: number,
+      result: RelationWriteResult,
+      identityGeneration: number,
+    ) => {
+      if (identityGeneration !== identityGenerationRef.current) return;
+      if (result === "success") {
+        if (selected) confirmedRelationsRef.current[key].add(id);
+        else confirmedRelationsRef.current[key].delete(id);
+        return;
+      }
+      if (result !== "failed" || relationIntentVersionsRef.current.get(writeKey) !== intentVersion) {
+        return;
+      }
+
+      // The final retry failed. Restore the last DB-confirmed selection so a
+      // failed optimistic delete cannot silently reappear only after reload.
+      const confirmedSelected = confirmedRelationsRef.current[key].has(id);
+      const currentlySelected = currentState()[key].includes(id);
+      if (currentlySelected !== confirmedSelected) {
+        updateImmediately((prev) => {
+          const nextIds = confirmedSelected
+            ? prev[key].includes(id)
+              ? prev[key]
+              : [...prev[key], id]
+            : prev[key].filter((item) => item !== id);
+          const next = { ...prev, [key]: nextIds } as DemoState;
+          if (key === "likedPhotoIds") {
+            next.uploadedPhotos = adjustPhotoLikeCount(
+              prev.uploadedPhotos,
+              id,
+              confirmedSelected ? 1 : -1,
+            );
+          }
+          return next;
+        });
+      }
+
+      const countedIds = countedRelationsRef.current[key];
+      const wasCounted = countedIds.has(id);
+      if (confirmedSelected) countedIds.add(id);
+      else countedIds.delete(id);
+      const rollbackDelta = wasCounted === confirmedSelected ? 0 : confirmedSelected ? 1 : -1;
+      if (!rollbackDelta) return;
+
+      setCatalog((prev) => {
+        if (key === "savedPlaceIds") {
+          return { ...prev, places: adjustPlaceSaveCount(prev.places, id, rollbackDelta) };
+        }
+        if (key === "followedUserIds") {
+          return { ...prev, users: adjustUserFollowerCount(prev.users, id, rollbackDelta) };
+        }
+        return { ...prev, photos: adjustPhotoLikeCount(prev.photos, id, rollbackDelta) };
       });
+    };
     const users = catalog.users;
     const areas = catalog.areas;
     const places = catalog.places;
@@ -430,7 +818,13 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
     // waits on `hasLoadedRemoteState`/`ensureAuthSession` instead).
     const viewerId = stateOwnerId;
     const seedCurrentUser = users.find((user) => user.id === currentUserId) ?? users[0];
-    const currentUser = buildCurrentUser(seedCurrentUser, viewerId, state.profile);
+    const viewerCatalogUser = users.find((user) => user.id === viewerId);
+    const currentUser = buildCurrentUser(seedCurrentUser, viewerId, state.profile, {
+      followerCount: viewerCatalogUser?.followerCount ?? 0,
+      followingCount: hasResolvedCountedRelationsRef.current
+        ? countedRelationsRef.current.followedUserIds.size
+        : 0,
+    });
     const visibleUsers = buildVisibleUsers(users, viewerId, currentUser);
 
     // Resolves the real owner id for a remote write, waiting on the
@@ -439,11 +833,135 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
     // single-flight (lib/auth-session.ts), so calling it again here after
     // bootstrap has already run is a cheap no-op that returns the same
     // session.
-    const resolveOwnerId = async (): Promise<string> => {
-      if (hasLoadedRemoteState) return stateOwnerId;
+    const resolveOwnerId = async (): Promise<string | null> => {
+      if (isChangingIdentityRef.current) return recoveringOwnerIdRef.current;
+      if (!isRemoteStateEnabled()) return getDemoVisitorId();
+      if (authUser) return authUser.id;
       const session = await ensureAuthSession();
-      return session?.user.id ?? stateOwnerId;
+      if (!session) return null;
+
+      // Auth can recover after the initial anonymous bootstrap failed. Adopt
+      // that session immediately; otherwise uploads would be written under
+      // the recovered uid while the UI kept filtering as the visitor id.
+      if (hasLoadedRemoteState && !authUser) {
+        const recoveredOwnerId = session.user.id;
+        const legacyVisitorId = getDemoVisitorId();
+        const recoveryGeneration = identityGenerationRef.current + 1;
+        identityGenerationRef.current = recoveryGeneration;
+        isChangingIdentityRef.current = true;
+        recoveringOwnerIdRef.current = recoveredOwnerId;
+        canPersistRemoteStateRef.current = false;
+        setHasLoadedRemoteState(false);
+        setHasLoadedRemoteCatalog(false);
+        setStateOwnerId(recoveredOwnerId);
+        setAuthUser(sessionToAuthUser(session));
+        hasResolvedCountedRelationsRef.current = false;
+
+        void (async () => {
+          const localAtRecovery = stateRef.current;
+          const [remoteLoad, legacyBlobRelations, existingRelations] = await Promise.all([
+            loadRemoteDemoStateWithPresence(recoveredOwnerId),
+            loadLegacyRelationsFromStateRow(recoveredOwnerId),
+            loadRemoteUserRelations(recoveredOwnerId),
+          ]);
+          if (identityGenerationRef.current !== recoveryGeneration) return;
+
+          const mergedBeforeReplay = buildBootstrapRelations({
+            localState: localAtRecovery,
+            legacyBlobRelations: emptyRelations(),
+            ownedBlobRelations: legacyBlobRelations,
+            legacyTableRelations: emptyRelations(),
+            ownedTableRelations: existingRelations,
+          });
+          const recoverySavedPlaceProofIds = durableSavedPlaceProofIds(
+            legacyBlobRelations.savedPlaceIds,
+          );
+          await reconcileOwnedRelations(
+            recoveredOwnerId,
+            {
+              ...relationsToMigrateUp(mergedBeforeReplay),
+              savedPlaceIds: mergedBeforeReplay.savedPlaceIds,
+            },
+            existingRelations,
+            relationWritesRef.current,
+            recoverySavedPlaceProofIds,
+          );
+          await replayExplicitRelations(
+            recoveredOwnerId,
+            stateRef.current,
+            explicitRelationIdsRef.current,
+            relationWritesRef.current,
+            existingRelations.savedPlaceIds,
+            recoverySavedPlaceProofIds,
+          );
+          const durableRelations = await loadRelationsAfterRelationWrites(
+            recoveredOwnerId,
+            relationWritesRef.current,
+          );
+          if (identityGenerationRef.current !== recoveryGeneration) return;
+
+          const current = stateRef.current;
+          const mergedRelations = buildBootstrapRelations({
+            localState: current,
+            legacyBlobRelations: emptyRelations(),
+            ownedBlobRelations: legacyBlobRelations,
+            legacyTableRelations: emptyRelations(),
+            ownedTableRelations: durableRelations,
+          });
+          const truthfulRelations = applyDurableExplicitTruth(
+            mergedRelations,
+            durableRelations,
+            explicitRelationIdsRef.current,
+          );
+          const recoveredBaseState = mergeBootstrapStates({
+            localState: localAtRecovery,
+            legacyRemote: { state: createInitialDemoState(), rowExists: false },
+            ownedRemote: remoteLoad,
+          });
+          const nextState = applyBootstrapState(
+            current,
+            recoveredBaseState,
+            truthfulRelations,
+            userTouchedStateRef.current,
+          );
+          nextState.uploadedPhotos = nextState.uploadedPhotos.map((photo) =>
+            photo.userId === legacyVisitorId ? { ...photo, userId: recoveredOwnerId } : photo,
+          );
+          stateRef.current = nextState;
+          setState(nextState);
+          saveLocalDemoState(nextState);
+          countedRelationsRef.current = relationSets(durableRelations);
+          confirmedRelationsRef.current = relationSets(durableRelations);
+          const recoveredCatalog = await loadCatalogAfterRelationWrites(relationWritesRef.current).catch(
+            (error) => fallbackCatalogLoad(error),
+          );
+          if (identityGenerationRef.current !== recoveryGeneration) return;
+          hasResolvedCountedRelationsRef.current = true;
+          setCatalog(recoveredCatalog.catalog);
+          setCatalogLoadError(
+            recoveredCatalog.authoritative ? null : recoveredCatalog.errorMessage ?? "Catalog unavailable.",
+          );
+          setHasLoadedRemoteState(true);
+          setHasLoadedRemoteCatalog(true);
+          canPersistRemoteStateRef.current = true;
+          recoveringOwnerIdRef.current = null;
+          isChangingIdentityRef.current = false;
+        })().catch((error) => {
+          if (identityGenerationRef.current !== recoveryGeneration) return;
+          console.warn("Unable to finish recovering the Oculi session.", error);
+          setPersistenceStatus("failed");
+          setHasLoadedRemoteState(true);
+          setHasLoadedRemoteCatalog(true);
+          canPersistRemoteStateRef.current = false;
+          recoveringOwnerIdRef.current = null;
+          isChangingIdentityRef.current = false;
+        });
+      }
+
+      return session.user.id;
     };
+    const mutationsAreBlocked = () =>
+      isChangingIdentityRef.current && recoveringOwnerIdRef.current === null;
 
     return {
       state,
@@ -451,7 +969,7 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
       areas,
       places,
       topPlaces: sortTopPlaces(places),
-      photos: mergePhotos(state.uploadedPhotos, seedPhotos),
+      photos: mergeVisiblePhotos(state.uploadedPhotos, seedPhotos, viewerId, currentUserId),
       currentUser,
       currentUserId: viewerId,
       savedPlaceIds: state.savedPlaceIds,
@@ -460,28 +978,218 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
       likedPhotoIds: state.likedPhotoIds,
       isRemoteBacked: isRemoteStateEnabled(),
       hasLoadedRemoteState,
+      hasLoadedRemoteCatalog,
+      catalogLoadError,
+      accountTransitionError,
       persistenceStatus,
-      retryPersistence: () => schedulerRef.current?.retryNow(),
+      retryPersistence: () => {
+        if (isChangingIdentityRef.current) return;
+        if (!canPersistRemoteStateRef.current) {
+          // Re-run authoritative hydration before permitting another scalar
+          // write; retrying the fallback payload directly could overwrite an
+          // account row whose previous read failed.
+          if (typeof window !== "undefined") window.location.reload();
+          return;
+        }
+        schedulerRef.current?.retryNow();
+      },
       authUser,
       signInWithGoogle: () => {
         const redirectTo = typeof window !== "undefined" ? `${window.location.origin}/auth/callback` : "";
         return signInWithGoogleUpgrade(redirectTo);
       },
       signOutOfAccount: async () => {
-        const session = await signOutToFreshAnonymousSession();
-        if (!session) {
-          setAuthUser(null);
-          return;
+        setAccountTransitionError(null);
+        const previousState = stateRef.current;
+        const previousCatalog = catalog;
+        const previousCatalogError = catalogLoadError;
+        const previousOwnerId = stateOwnerId;
+        const previousAuthUser = authUser;
+        const previousCanPersistRemoteState = canPersistRemoteStateRef.current;
+        const signOutGeneration = identityGenerationRef.current + 1;
+        identityGenerationRef.current = signOutGeneration;
+        isChangingIdentityRef.current = true;
+        recoveringOwnerIdRef.current = null;
+        canPersistRemoteStateRef.current = false;
+        const scalarScheduler = schedulerRef.current;
+        scalarScheduler?.dispose();
+        setPersistenceStatus(null);
+        setHasLoadedRemoteState(false);
+        setHasLoadedRemoteCatalog(false);
+        setAuthUser(null);
+
+        // Remove account-private state immediately instead of leaving the
+        // former user's uploads (including owner-visible rejected rows) on
+        // screen while the new anonymous session is being created.
+        const publicFallbackState = createInitialDemoState();
+        const fallbackOwnerId = getDemoVisitorId();
+        hasResolvedCountedRelationsRef.current = false;
+        hasLoadedLocalStateRef.current = true;
+        stateRef.current = publicFallbackState;
+        setStateOwnerId(fallbackOwnerId);
+        setState(publicFallbackState);
+        setCatalog(seedCatalog);
+        setCatalogLoadError(null);
+        saveLocalDemoState(publicFallbackState);
+
+        await Promise.all([
+          drainRelationWrites(relationWritesRef.current),
+          scalarScheduler?.whenIdle(),
+        ]);
+        const signOutResult: FreshAnonymousSessionResult =
+          await signOutToFreshAnonymousSession();
+        if (identityGenerationRef.current !== signOutGeneration) {
+          return { ok: false as const, signedOut: false, error: "Account transition was superseded." };
         }
-        const ownerId = session.user.id;
+
+        if (!signOutResult.ok) {
+          setAccountTransitionError(
+            signOutResult.signedOut
+              ? `Signed out, but couldn't start a new visitor session: ${signOutResult.error}`
+              : `Couldn't sign out: ${signOutResult.error}`,
+          );
+          if (!signOutResult.signedOut && previousAuthUser) {
+            // The linked session is still active. Restore one coherent account
+            // and re-read its durable relations so writes that completed while
+            // the public fallback was on screen are reflected accurately.
+            const durableRelations = await loadRelationsAfterRelationWrites(
+              previousAuthUser.id,
+              relationWritesRef.current,
+            );
+            if (identityGenerationRef.current !== signOutGeneration) {
+              return signOutResult;
+            }
+            const restoredMergedRelations = buildBootstrapRelations({
+              localState: previousState,
+              legacyBlobRelations: emptyRelations(),
+              ownedBlobRelations: emptyRelations(),
+              legacyTableRelations: emptyRelations(),
+              ownedTableRelations: durableRelations,
+            });
+            const restoredRelations = applyDurableExplicitTruth(
+              restoredMergedRelations,
+              durableRelations,
+              explicitRelationIdsRef.current,
+            );
+            const restoredState: DemoState = { ...previousState, ...restoredRelations };
+            stateRef.current = restoredState;
+            setState(restoredState);
+            saveLocalDemoState(restoredState);
+            setStateOwnerId(previousOwnerId);
+            setAuthUser(previousAuthUser);
+            canPersistRemoteStateRef.current = previousCanPersistRemoteState;
+            countedRelationsRef.current = relationSets(durableRelations);
+            confirmedRelationsRef.current = relationSets(durableRelations);
+            hasResolvedCountedRelationsRef.current = true;
+            const restoredCatalog = await loadCatalogAfterRelationWrites(
+              relationWritesRef.current,
+            ).catch(() => ({
+              catalog: previousCatalog,
+              authoritative: previousCatalogError === null,
+              errorMessage: previousCatalogError ?? undefined,
+            }));
+            if (identityGenerationRef.current !== signOutGeneration) {
+              return signOutResult;
+            }
+            setCatalog(restoredCatalog.catalog);
+            setCatalogLoadError(
+              restoredCatalog.authoritative
+                ? null
+                : restoredCatalog.errorMessage ?? "Catalog unavailable.",
+            );
+          } else {
+            // Sign-out succeeded but creating the replacement identity failed.
+            // Stay on the already-cleared public seed; never ask the catalog
+            // loader to inspect a possibly stale/ambiguous auth session.
+            userTouchedStateRef.current.clear();
+            explicitRelationIdsRef.current = explicitRelationSets();
+            relationIntentVersionsRef.current.clear();
+            countedRelationsRef.current = relationSets();
+            confirmedRelationsRef.current = relationSets();
+            hasResolvedCountedRelationsRef.current = true;
+            setCatalog(seedCatalog);
+            setCatalogLoadError("Signed out, but a fresh anonymous session could not be started.");
+          }
+          setHasLoadedRemoteState(true);
+          setHasLoadedRemoteCatalog(true);
+          isChangingIdentityRef.current = false;
+          return signOutResult;
+        }
+
+        userTouchedStateRef.current.clear();
+        explicitRelationIdsRef.current = explicitRelationSets();
+        relationIntentVersionsRef.current.clear();
+        const ownerId = signOutResult.session.user.id;
+        const freshAuthUser = sessionToAuthUser(signOutResult.session);
+        if (!freshAuthUser) {
+          setAccountTransitionError("Signed out, but the fresh session had no user.");
+          isChangingIdentityRef.current = false;
+          return { ok: false as const, signedOut: true, error: "The fresh session had no user." };
+        }
         setStateOwnerId(ownerId);
-        setAuthUser(sessionToAuthUser(session));
-        const freshState = await loadRemoteDemoState(ownerId).catch(() => createInitialDemoState());
-        setState(freshState);
+        setAuthUser(freshAuthUser);
+        let freshStateLoadFailed = false;
+        const [freshState, freshRelations] = await Promise.all([
+          loadRemoteDemoState(ownerId).catch(() => {
+            freshStateLoadFailed = true;
+            return createInitialDemoState();
+          }),
+          loadRelationsAfterRelationWrites(ownerId, relationWritesRef.current),
+        ]);
+        if (identityGenerationRef.current !== signOutGeneration) {
+          return { ok: false as const, signedOut: true, error: "Account transition was superseded." };
+        }
+        const freshDisplayRelations = buildBootstrapRelations({
+          localState: createInitialDemoState(),
+          legacyBlobRelations: emptyRelations(),
+          ownedBlobRelations: emptyRelations(),
+          legacyTableRelations: emptyRelations(),
+          ownedTableRelations: freshRelations,
+        });
+        const freshStateWithRelations: DemoState = {
+          ...freshState,
+          ...freshDisplayRelations,
+        };
+        hasLoadedLocalStateRef.current = true;
+        stateRef.current = freshStateWithRelations;
+        setState(freshStateWithRelations);
+        saveLocalDemoState(freshStateWithRelations);
+        countedRelationsRef.current = relationSets(freshRelations);
+        confirmedRelationsRef.current = relationSets(freshRelations);
+        const freshCatalog = await loadCatalogAfterRelationWrites(relationWritesRef.current).catch(
+          (error) => fallbackCatalogLoad(error),
+        );
+        if (identityGenerationRef.current !== signOutGeneration) {
+          return { ok: false as const, signedOut: true, error: "Account transition was superseded." };
+        }
+        applyExplicitRelationIntent(
+          countedRelationsRef.current,
+          stateRef.current,
+          explicitRelationIdsRef.current,
+        );
+        hasResolvedCountedRelationsRef.current = true;
+        setCatalog(freshCatalog.catalog);
+        setCatalogLoadError(
+          freshCatalog.authoritative ? null : freshCatalog.errorMessage ?? "Catalog unavailable.",
+        );
+        setHasLoadedRemoteState(true);
+        setHasLoadedRemoteCatalog(true);
+        canPersistRemoteStateRef.current = !freshStateLoadFailed;
+        if (freshStateLoadFailed) setPersistenceStatus("failed");
+        isChangingIdentityRef.current = false;
+        return { ok: true as const, authUser: freshAuthUser };
       },
       recordPhotoView: (photo, discoveryActiveIndex) => {
-        userTouchedRelationsRef.current.add("viewedPhotoIds");
-        update((prev) => {
+        if (mutationsAreBlocked()) return;
+        markTouched(
+          "viewedPhotoIds",
+          "viewedPlaceIds",
+          "placeViews",
+          "lastViewedPlaceId",
+          "lastDiscoveryPlaceId",
+          "discoveryActiveIndex",
+        );
+        updateImmediately((prev) => {
           const next = recordPlaceViewInState(prev, photo.placeId, discoveryActiveIndex);
           return {
             ...next,
@@ -492,34 +1200,84 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
         });
         // Upserts one (user, photo) row -- `viewed_at` bumps on repeat views
         // instead of an ever-growing array (docs/demo-to-product-audit.md item 6).
-        if (isRemoteStateEnabled()) resolveOwnerId().then((ownerId) => markPhotoViewedRemote(ownerId, photo.id));
+        if (isRemoteStateEnabled()) {
+          void enqueueRelationWrite(relationWritesRef.current, `viewed:${photo.id}`, async () => {
+            const ownerId = await resolveOwnerId();
+            if (!ownerId) return false;
+            await markPhotoViewedRemote(ownerId, photo.id);
+          });
+        }
       },
-      recordPlaceView: (placeId, discoveryActiveIndex) =>
-        update((prev) => recordPlaceViewInState(prev, placeId, discoveryActiveIndex)),
+      recordPlaceView: (placeId, discoveryActiveIndex) => {
+        if (mutationsAreBlocked()) return;
+        markTouched(
+          "viewedPlaceIds",
+          "placeViews",
+          "lastViewedPlaceId",
+          "lastDiscoveryPlaceId",
+          "discoveryActiveIndex",
+        );
+        updateImmediately((prev) => recordPlaceViewInState(prev, placeId, discoveryActiveIndex));
+      },
       toggleSavedPlace: (placeId) => {
-        userTouchedRelationsRef.current.add("savedPlaceIds");
-        const nextSaved = !state.savedPlaceIds.includes(placeId);
-        update((prev) => ({ ...prev, savedPlaceIds: toggleId(prev.savedPlaceIds, placeId) }));
+        if (mutationsAreBlocked()) return;
+        markTouched("savedPlaceIds");
+        const nextSaved = !currentState().savedPlaceIds.includes(placeId);
+        updateImmediately((prev) => ({ ...prev, savedPlaceIds: toggleId(prev.savedPlaceIds, placeId) }));
+        const countDelta = optimisticRelationDelta("savedPlaceIds", placeId, nextSaved);
+        if (countDelta) {
+          setCatalog((prev) => ({
+            ...prev,
+            places: adjustPlaceSaveCount(prev.places, placeId, countDelta),
+          }));
+        }
         // Single row insert/delete, not a whole-state upsert.
-        if (isRemoteStateEnabled()) resolveOwnerId().then((ownerId) => setSavedPlaceRemote(ownerId, placeId, nextSaved));
+        if (isRemoteStateEnabled()) {
+          const writeKey = `saved:${placeId}`;
+          const intentVersion = nextRelationIntentVersion(writeKey);
+          const writeGeneration = identityGenerationRef.current;
+          void enqueueRelationWrite(relationWritesRef.current, writeKey, async () => {
+            const ownerId = await resolveOwnerId();
+            if (!ownerId) return false;
+            await setSavedPlaceRemote(ownerId, placeId, nextSaved);
+          }).then((result) =>
+            finishRelationWrite(
+              writeKey,
+              "savedPlaceIds",
+              placeId,
+              nextSaved,
+              intentVersion,
+              result,
+              writeGeneration,
+            ),
+          );
+        }
       },
       // The itinerary is an ordered, session-style list kept in the state
       // blob (like viewedPlaceIds/placeViews) -- not one of the four relation
       // tables -- so these actions persist through the debounced whole-state
       // save rather than a granular remote helper.
-      addToItinerary: (placeId) =>
-        update((prev) =>
+      addToItinerary: (placeId) => {
+        if (mutationsAreBlocked()) return;
+        markTouched("itineraryPlaceIds");
+        updateImmediately((prev) =>
           prev.itineraryPlaceIds.includes(placeId)
             ? prev
             : { ...prev, itineraryPlaceIds: [...prev.itineraryPlaceIds, placeId] },
-        ),
-      removeFromItinerary: (placeId) =>
-        update((prev) => ({
+        );
+      },
+      removeFromItinerary: (placeId) => {
+        if (mutationsAreBlocked()) return;
+        markTouched("itineraryPlaceIds");
+        updateImmediately((prev) => ({
           ...prev,
           itineraryPlaceIds: prev.itineraryPlaceIds.filter((id) => id !== placeId),
-        })),
-      reorderItinerary: (placeId, nextIndex) =>
-        update((prev) => {
+        }));
+      },
+      reorderItinerary: (placeId, nextIndex) => {
+        if (mutationsAreBlocked()) return;
+        markTouched("itineraryPlaceIds");
+        updateImmediately((prev) => {
           const index = prev.itineraryPlaceIds.indexOf(placeId);
           if (index < 0 || nextIndex < 0 || nextIndex >= prev.itineraryPlaceIds.length || index === nextIndex) {
             return prev;
@@ -528,22 +1286,83 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
           const [moved] = itineraryPlaceIds.splice(index, 1);
           itineraryPlaceIds.splice(nextIndex, 0, moved);
           return { ...prev, itineraryPlaceIds };
-        }),
+        });
+      },
       toggleFollowUser: (userId) => {
+        if (mutationsAreBlocked()) return;
         if (userId === viewerId) return;
-        userTouchedRelationsRef.current.add("followedUserIds");
-        const nextFollowed = !state.followedUserIds.includes(userId);
-        update((prev) => ({ ...prev, followedUserIds: toggleId(prev.followedUserIds, userId) }));
-        if (isRemoteStateEnabled()) resolveOwnerId().then((ownerId) => setFollowedUserRemote(ownerId, userId, nextFollowed));
+        markTouched("followedUserIds");
+        const nextFollowed = !currentState().followedUserIds.includes(userId);
+        updateImmediately((prev) => ({ ...prev, followedUserIds: toggleId(prev.followedUserIds, userId) }));
+        const countDelta = optimisticRelationDelta("followedUserIds", userId, nextFollowed);
+        if (countDelta) {
+          setCatalog((prev) => ({
+            ...prev,
+            users: adjustUserFollowerCount(prev.users, userId, countDelta),
+          }));
+        }
+        if (isRemoteStateEnabled()) {
+          const writeKey = `followed:${userId}`;
+          const intentVersion = nextRelationIntentVersion(writeKey);
+          const writeGeneration = identityGenerationRef.current;
+          void enqueueRelationWrite(relationWritesRef.current, writeKey, async () => {
+            const ownerId = await resolveOwnerId();
+            if (!ownerId) return false;
+            await setFollowedUserRemote(ownerId, userId, nextFollowed);
+          }).then((result) =>
+            finishRelationWrite(
+              writeKey,
+              "followedUserIds",
+              userId,
+              nextFollowed,
+              intentVersion,
+              result,
+              writeGeneration,
+            ),
+          );
+        }
       },
       togglePhotoLike: (photoId) => {
-        userTouchedRelationsRef.current.add("likedPhotoIds");
-        const nextLiked = !state.likedPhotoIds.includes(photoId);
-        update((prev) => ({ ...prev, likedPhotoIds: toggleId(prev.likedPhotoIds, photoId) }));
-        if (isRemoteStateEnabled()) resolveOwnerId().then((ownerId) => setLikedPhotoRemote(ownerId, photoId, nextLiked));
+        if (mutationsAreBlocked()) return;
+        markTouched("likedPhotoIds", "uploadedPhotos");
+        const nextLiked = !currentState().likedPhotoIds.includes(photoId);
+        updateImmediately((prev) => ({
+          ...prev,
+          likedPhotoIds: toggleId(prev.likedPhotoIds, photoId),
+          uploadedPhotos: adjustPhotoLikeCount(prev.uploadedPhotos, photoId, nextLiked ? 1 : -1),
+        }));
+        const countDelta = optimisticRelationDelta("likedPhotoIds", photoId, nextLiked);
+        if (countDelta) {
+          setCatalog((prev) => ({
+            ...prev,
+            photos: adjustPhotoLikeCount(prev.photos, photoId, countDelta),
+          }));
+        }
+        if (isRemoteStateEnabled()) {
+          const writeKey = `liked:${photoId}`;
+          const intentVersion = nextRelationIntentVersion(writeKey);
+          const writeGeneration = identityGenerationRef.current;
+          void enqueueRelationWrite(relationWritesRef.current, writeKey, async () => {
+            const ownerId = await resolveOwnerId();
+            if (!ownerId) return false;
+            await setLikedPhotoRemote(ownerId, photoId, nextLiked);
+          }).then((result) =>
+            finishRelationWrite(
+              writeKey,
+              "likedPhotoIds",
+              photoId,
+              nextLiked,
+              intentVersion,
+              result,
+              writeGeneration,
+            ),
+          );
+        }
       },
-      updateProfile: (profile) =>
-        update((prev) => ({
+      updateProfile: (profile) => {
+        if (mutationsAreBlocked()) return;
+        markTouched("profile");
+        updateImmediately((prev) => ({
           ...prev,
           profile: {
             ...profile,
@@ -552,16 +1371,20 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
               new Set(profile.favoriteTags.map((tag) => tag.trim().toLowerCase()).filter(Boolean)),
             ).slice(0, 8),
           },
-        })),
+        }));
+      },
       addPhoto: async (input) => {
+        if (mutationsAreBlocked()) {
+          throw new Error("Your account is changing. Wait a moment, then try the upload again.");
+        }
+        const resolvedOwnerId = await resolveOwnerId();
+        if (isRemoteStateEnabled() && !resolvedOwnerId) {
+          throw new Error("Couldn't establish a secure upload session. Check your connection and try again.");
+        }
+        const photoOwnerId = resolvedOwnerId ?? getDemoVisitorId();
         const place = places.find((item) => item.id === input.placeId);
         const id = makeId("upload");
         const { file, ...photoInput } = input;
-        const ownerId = await resolveOwnerId();
-        const uploadedFile = file ? await uploadPhotoFile(file, id, ownerId) : null;
-        if (!uploadedFile) {
-          throw new Error("The photo could not be uploaded. Check your connection and try again.");
-        }
         const photo: Photo = {
           ...photoInput,
           id,
@@ -572,31 +1395,150 @@ export function DemoStateProvider({ children }: { children: React.ReactNode }) {
           // the actual source of truth once this photo is hydrated back from
           // Supabase -- this local field just keeps the freshly-added photo
           // displaying correctly before that round trip completes.
-          userId: viewerId,
-          imageUrl: uploadedFile.publicUrl,
+          userId: photoOwnerId,
           likeCount: 0,
           createdAt: new Date().toISOString(),
           locationLabel: input.locationLabel || place?.fuzzyLocationLabel || "Selected Oculi place",
-          tags: input.tags ?? []
+          tags: input.tags ?? [],
         };
-        try {
-          await saveRemoteCatalogPhoto(photo);
-        } catch (error) {
-          await deleteUploadedPhotoFile(uploadedFile.path);
-          throw error;
+        markTouched("uploadedPhotos");
+        updateImmediately((prev) => ({ ...prev, uploadedPhotos: [photo, ...prev.uploadedPhotos] }));
+        // Wait for a resolved real owner id (never the placeholder) before
+        // any remote write, including the Storage upload path -- see
+        // `resolveOwnerId` above.
+        if (resolvedOwnerId && isRemoteStateEnabled()) {
+          if (!file) {
+            updateImmediately((prev) => ({
+              ...prev,
+              uploadedPhotos: prev.uploadedPhotos.filter((item) => item.id !== id),
+            }));
+            throw new Error("Choose a photo file to publish.");
+          }
+
+          let storagePath: string | null = null;
+          try {
+            const uploaded = await uploadPhotoFile(file, id, resolvedOwnerId);
+            storagePath = uploaded.storagePath;
+            const remotePhoto = { ...photo, imageUrl: uploaded.signedUrl };
+            await saveRemoteCatalogPhoto(remotePhoto, uploaded.storagePath);
+            updateImmediately((prev) => ({
+              ...prev,
+              uploadedPhotos: prev.uploadedPhotos.map((item) =>
+                item.id === id ? remotePhoto : item,
+              ),
+            }));
+            return remotePhoto;
+          } catch (error) {
+            updateImmediately((prev) => ({
+              ...prev,
+              uploadedPhotos: prev.uploadedPhotos.filter((item) => item.id !== id),
+            }));
+            if (storagePath && !shouldPreserveUploadedPhotoObject(error)) {
+              await deleteUploadedPhotoFile(storagePath).catch((cleanupError) => {
+                console.warn("Unable to clean up a failed Oculi photo upload.", cleanupError);
+              });
+            }
+            throw error;
+          }
         }
-        const next = { ...state, uploadedPhotos: [photo, ...state.uploadedPhotos] };
-        setState(next);
-        persistStateNow(next);
         return photo;
       },
-      resetDemoState: () => {
-        setState(createInitialDemoState());
+      resetDemoState: async () => {
+        if (mutationsAreBlocked()) return;
+        const resetGeneration = identityGenerationRef.current + 1;
+        identityGenerationRef.current = resetGeneration;
+        isChangingIdentityRef.current = true;
+        recoveringOwnerIdRef.current = null;
+        canPersistRemoteStateRef.current = false;
+        const scalarScheduler = schedulerRef.current;
+        scalarScheduler?.dispose();
+        setPersistenceStatus(null);
+        setHasLoadedRemoteState(false);
+        setHasLoadedRemoteCatalog(false);
+        const initialState = createInitialDemoState();
+        (Object.keys(initialState) as DemoStateKey[]).forEach((key) => userTouchedStateRef.current.add(key));
+        stateRef.current = initialState;
+        setState(initialState);
+        setCatalog(seedCatalog);
+        setCatalogLoadError(null);
         resetLocalDemoState();
-        resetRemoteDemoState(stateOwnerId);
-      }
+        try {
+          await Promise.all([
+            drainRelationWrites(relationWritesRef.current),
+            scalarScheduler?.whenIdle(),
+          ]);
+          if (authUser) await resetRemoteDemoState(authUser.id);
+          if (identityGenerationRef.current !== resetGeneration) return;
+
+          explicitRelationIdsRef.current = explicitRelationSets();
+          relationIntentVersionsRef.current.clear();
+          const durableRelations = authUser
+            ? await loadRelationsAfterRelationWrites(authUser.id, relationWritesRef.current)
+            : emptyRelations();
+          if (identityGenerationRef.current !== resetGeneration) return;
+          countedRelationsRef.current = relationSets(durableRelations);
+          confirmedRelationsRef.current = relationSets(durableRelations);
+          hasResolvedCountedRelationsRef.current = true;
+
+          if (authUser) {
+            const refreshed = await loadCatalogAfterRelationWrites(relationWritesRef.current).catch(
+              (error) => fallbackCatalogLoad(error),
+            );
+            if (identityGenerationRef.current !== resetGeneration) return;
+            setCatalog(refreshed.catalog);
+            setCatalogLoadError(
+              refreshed.authoritative ? null : refreshed.errorMessage ?? "Catalog unavailable.",
+            );
+          }
+          setHasLoadedRemoteState(true);
+          setHasLoadedRemoteCatalog(true);
+          canPersistRemoteStateRef.current = true;
+        } catch (error) {
+          if (identityGenerationRef.current === resetGeneration) {
+            console.warn("Unable to reset Oculi state completely.", error);
+            setPersistenceStatus("failed");
+            const durableRelations = authUser
+              ? await loadRelationsAfterRelationWrites(authUser.id, relationWritesRef.current)
+              : emptyRelations();
+            if (identityGenerationRef.current !== resetGeneration) return;
+            countedRelationsRef.current = relationSets(durableRelations);
+            confirmedRelationsRef.current = relationSets(durableRelations);
+            hasResolvedCountedRelationsRef.current = true;
+            const recoveredRelations = buildBootstrapRelations({
+              localState: initialState,
+              legacyBlobRelations: emptyRelations(),
+              ownedBlobRelations: emptyRelations(),
+              legacyTableRelations: emptyRelations(),
+              ownedTableRelations: durableRelations,
+            });
+            const recoveredState = { ...initialState, ...recoveredRelations };
+            stateRef.current = recoveredState;
+            setState(recoveredState);
+            saveLocalDemoState(recoveredState);
+            if (authUser) {
+              const refreshed = await loadCatalogAfterRelationWrites(
+                relationWritesRef.current,
+              ).catch(() => fallbackCatalogLoad(error));
+              if (identityGenerationRef.current !== resetGeneration) return;
+              setCatalog(refreshed.catalog);
+              setCatalogLoadError(
+                refreshed.authoritative
+                  ? null
+                  : refreshed.errorMessage ?? "Catalog unavailable.",
+              );
+            }
+            setHasLoadedRemoteState(true);
+            setHasLoadedRemoteCatalog(true);
+          }
+          throw error;
+        } finally {
+          if (identityGenerationRef.current === resetGeneration) {
+            isChangingIdentityRef.current = false;
+          }
+        }
+      },
     };
-  }, [authUser, catalog, hasLoadedRemoteState, persistenceStatus, state, stateOwnerId]);
+  }, [accountTransitionError, authUser, catalog, catalogLoadError, hasLoadedRemoteCatalog, hasLoadedRemoteState, persistenceStatus, state, stateOwnerId]);
 
   return <DemoStateContext.Provider value={value}>{children}</DemoStateContext.Provider>;
 }

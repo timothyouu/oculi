@@ -84,7 +84,7 @@ export function PlaceDetailPopup({ placeId, onClose, onOpenPlace }: PlaceDetailP
             place={place}
             photos={photos.filter((photo) => photo.placeId === place.id)}
             savedPlaceIds={state.savedPlaceIds}
-            topReason={topTierReason(place)}
+            topReason={topTierReason(place, places)}
             onToggleSaved={toggleSavedPlace}
             onOpenUpload={() => setUploadOpen(true)}
             onOpenPlace={onOpenPlace}
@@ -97,8 +97,8 @@ export function PlaceDetailPopup({ placeId, onClose, onOpenPlace }: PlaceDetailP
         places={places}
         initialPlaceId={place.id}
         onClose={() => setUploadOpen(false)}
-        onSubmit={(input) => {
-          return addPhoto({
+        onSubmit={async (input) => {
+          await addPhoto({
             placeId: input.placeId,
             imageUrl: input.previewUrl,
             file: input.file,
