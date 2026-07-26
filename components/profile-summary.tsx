@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { Bookmark, Check, Grid2X2, Heart, MapPin, X } from "lucide-react";
 import { useDemoState } from "@/lib/demo-state";
 import { attributionForPhoto, attributionLabel, isOptimizerAllowedSrc } from "@/lib/image-attribution";
@@ -32,7 +33,18 @@ export function ProfileSummary({
   onToggleFollow,
   onOpenPlace,
 }: ProfileSummaryProps) {
-  const { areas, photos: allPhotos, places, state, updateProfile, authUser, signInWithGoogle, signOutOfAccount } = useDemoState();
+  const router = useRouter();
+  const {
+    accountTransitionError,
+    areas,
+    photos: allPhotos,
+    places,
+    state,
+    updateProfile,
+    authUser,
+    signInWithGoogle,
+    signOutOfAccount,
+  } = useDemoState();
   const [activeTab, setActiveTab] = useState<"Photos" | "Saved">("Photos");
   const [status, setStatus] = useState("");
   const [editOpen, setEditOpen] = useState(false);
@@ -143,7 +155,7 @@ export function ProfileSummary({
               <AccountSection
                 authUser={authUser}
                 busy={accountBusy}
-                status={accountStatus}
+                status={accountStatus || accountTransitionError || ""}
                 onSignIn={async () => {
                   setAccountBusy(true);
                   setAccountStatus("");
@@ -160,9 +172,18 @@ export function ProfileSummary({
                 onSignOut={async () => {
                   setAccountBusy(true);
                   setAccountStatus("");
-                  await signOutOfAccount();
+                  const result = await signOutOfAccount();
                   setAccountBusy(false);
+                  if (!result.ok) {
+                    setAccountStatus(
+                      result.signedOut
+                        ? `Signed out, but couldn't start a new visitor session: ${result.error}`
+                        : `Couldn't sign out: ${result.error}`,
+                    );
+                    return;
+                  }
                   setAccountStatus("Signed out. You're browsing as a new anonymous visitor.");
+                  router.replace(`/profile/${result.authUser.id}`);
                 }}
               />
             ) : null}

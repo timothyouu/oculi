@@ -9,12 +9,21 @@ import { useDemoState } from "@/lib/demo-state";
 
 export default function ProfilePage({ params }: { params: Promise<{ userId: string }> }) {
   const { userId } = use(params);
-  const { photos, places, users, currentUserId, savedPlaceIds, followedUserIds, toggleFollowUser, recordPlaceView } = useDemoState();
+  const {
+    photos,
+    places,
+    users,
+    currentUserId,
+    savedPlaceIds,
+    followedUserIds,
+    toggleFollowUser,
+    recordPlaceView,
+    hasLoadedRemoteCatalog,
+    catalogLoadError,
+  } = useDemoState();
   const [detailPlaceId, setDetailPlaceId] = useState<string | null>(null);
   const popupHistoryRef = useRef(false);
   const user = users.find((item) => item.id === userId);
-  if (!user) notFound();
-  const savedPlaces = user.id === currentUserId ? places.filter((place) => savedPlaceIds.includes(place.id)) : [];
   const openPlace = useCallback((placeId: string) => {
     recordPlaceView(placeId);
     setDetailPlaceId(placeId);
@@ -46,6 +55,34 @@ export default function ProfilePage({ params }: { params: Promise<{ userId: stri
       window.removeEventListener("popstate", handlePopState);
     };
   }, []);
+
+  // The viewer's own profile lives at their *real* identity (the auth uid or
+  // pre-auth visitor id -- docs/demo-to-product-implementation.md item 3),
+  // which only lands in `users` once the identity bootstrap resolves. Until
+  // then an unmatched id isn't yet a 404 -- render the shell and wait; only
+  // declare notFound() once catalog hydration has finished and the id is
+  // definitively unknown.
+  if (!user) {
+    if (!hasLoadedRemoteCatalog) {
+      return (
+        <AppShell activeItem="profile">
+          <div className="space-y-5" aria-busy="true" />
+        </AppShell>
+      );
+    }
+    if (catalogLoadError) {
+      return (
+        <AppShell activeItem="profile">
+          <div role="alert" className="rounded-lg border border-[var(--line)] bg-[var(--paper-strong)] p-6">
+            This profile may exist only in the database, but the catalog is temporarily unavailable. Reconnect and try again.
+          </div>
+        </AppShell>
+      );
+    }
+    notFound();
+  }
+
+  const savedPlaces = user.id === currentUserId ? places.filter((place) => savedPlaceIds.includes(place.id)) : [];
 
   return (
     <AppShell activeItem="profile">

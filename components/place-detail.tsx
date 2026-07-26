@@ -36,6 +36,7 @@ export function PlaceDetail({
   place,
   photos,
   savedPlaceIds = [],
+  topReason,
   onToggleSaved,
   onOpenUpload,
   onOpenPlace,
@@ -129,7 +130,13 @@ export function PlaceDetail({
         </div>
 
         <aside className="space-y-5 lg:pt-14">
-          <div className="flex justify-end">{place.timCurated ? <span className="rounded-md bg-orange-100 px-3 py-1 text-sm text-orange-800">Curated</span> : null}</div>
+          <div className="flex justify-end">
+            {topReason ? (
+              <span className="rounded-md bg-orange-100 px-3 py-1 text-sm text-orange-800">
+                {topReason}
+              </span>
+            ) : null}
+          </div>
           <div>
             <h1 className="text-5xl font-semibold leading-tight tracking-tight text-[var(--ink)] max-sm:text-4xl">{place.name}</h1>
             <p className="mt-4 flex items-center gap-2 text-lg text-[var(--ink)]/80"><MapPin className="size-5" />{placeLocation}</p>

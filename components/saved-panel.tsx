@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { MapboxMap } from "@/components/mapbox-map";
-import { ResilientImage } from "@/components/resilient-image";
+import { ImageAttributionCredit, ResilientImage } from "@/components/resilient-image";
 import { useDemoState } from "@/lib/demo-state";
 import { formatPlaceLocation } from "@/lib/location-labels";
 import {
@@ -297,9 +297,15 @@ function SavedPlaceCard({
 }) {
   return (
     <article className="overflow-hidden rounded-[10px] border border-[var(--line)] bg-[var(--paper-strong)] shadow-[0_16px_42px_rgba(39,34,27,0.08)]">
-      <button type="button" className="relative block w-full text-left" onClick={() => onOpenPlace?.(place.id)}>
-        <ResilientImage src={place.coverPhotoUrl} alt="" className="aspect-[4/3] w-full object-cover" />
-      </button>
+      {/* The image sits inside a button, so the credit renders as a sibling
+          rather than nested inside it -- nesting would create invalid nested
+          interactive elements and make the source link unreachable. */}
+      <div className="relative">
+        <button type="button" className="relative block w-full text-left" onClick={() => onOpenPlace?.(place.id)}>
+          <ResilientImage src={place.coverPhotoUrl} alt="" hideAttribution className="aspect-[4/3] w-full object-cover" />
+        </button>
+        <ImageAttributionCredit src={place.coverPhotoUrl} />
+      </div>
       <div className="space-y-2 p-4">
         <div className="flex items-start justify-between gap-3">
           <button type="button" className="min-w-0 text-left" onClick={() => onOpenPlace?.(place.id)}>

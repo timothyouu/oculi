@@ -59,7 +59,11 @@ export function AppShell({
   const handleNavigate = onNavigate ?? ((item: ShellNavItem) => router.push(item.href ?? "/"));
   const handleOpenUpload = onOpenUpload ?? (() => setUploadOpen(true));
   const handleOpenSaved = onOpenSaved ?? (() => router.push("/saved"));
-  const handleOpenProfile = onOpenProfile ?? ((userId: string) => router.push(`/profile/${userId}`));
+  const handleOpenProfile =
+    onOpenProfile ??
+    ((userId: string) => {
+      if (demo.hasLoadedRemoteState) router.push(`/profile/${userId}`);
+    });
   const mobileItems = [
     { id: "discover", label: "Discover", icon: Compass, href: "/" },
     { id: "map", label: "Map", icon: Map, href: "/map" },
@@ -99,7 +103,7 @@ export function AppShell({
         ) : null}
       </main>
 
-      <footer className="border-t border-[var(--line)] px-5 py-6 text-center text-sm text-[var(--muted)] sm:px-8">
+      <footer className="border-t border-[var(--line)] px-5 pb-28 pt-6 text-center text-sm text-[var(--muted)] sm:px-8 md:pb-6">
         <div className="mx-auto max-w-[1320px]">
           <Link href="/terms" className="hover:text-[var(--ink)]">
             Terms
@@ -172,9 +176,9 @@ export function AppShell({
         places={demo.places}
         initialPlaceId={uploadInitialPlaceId}
         onClose={() => setUploadOpen(false)}
-        onSubmit={(input) => {
+        onSubmit={async (input) => {
           const place = demo.places.find((item) => item.id === input.placeId);
-          demo.addPhoto({
+          await demo.addPhoto({
             placeId: input.placeId,
             imageUrl: input.previewUrl,
             file: input.file,

@@ -10,7 +10,16 @@ import { topTierReason } from "@/lib/scoring";
 
 export default function PlacePage({ params }: { params: Promise<{ placeId: string }> }) {
   const { placeId } = use(params);
-  const { photos, places, state, toggleSavedPlace, addPhoto, recordPlaceView } = useDemoState();
+  const {
+    photos,
+    places,
+    state,
+    toggleSavedPlace,
+    addPhoto,
+    recordPlaceView,
+    hasLoadedRemoteCatalog,
+    catalogLoadError,
+  } = useDemoState();
   const [uploadOpen, setUploadOpen] = useState(false);
   const recordedPlaceRef = useRef<string | null>(null);
   const place = places.find((item) => item.id === placeId);
@@ -22,7 +31,25 @@ export default function PlacePage({ params }: { params: Promise<{ placeId: strin
     recordPlaceView(place.id);
   }, [place, recordPlaceView]);
 
-  if (!place) notFound();
+  if (!place) {
+    if (!hasLoadedRemoteCatalog) {
+      return (
+        <AppShell>
+          <div className="space-y-5" aria-busy="true" />
+        </AppShell>
+      );
+    }
+    if (catalogLoadError) {
+      return (
+        <AppShell>
+          <div role="alert" className="rounded-lg border border-[var(--line)] bg-[var(--paper-strong)] p-6">
+            This place may exist only in the database, but the catalog is temporarily unavailable. Reconnect and try again.
+          </div>
+        </AppShell>
+      );
+    }
+    notFound();
+  }
 
   return (
     <AppShell>
@@ -31,7 +58,7 @@ export default function PlacePage({ params }: { params: Promise<{ placeId: strin
           place={place}
           photos={photos.filter((photo) => photo.placeId === place.id)}
           savedPlaceIds={state.savedPlaceIds}
-          topReason={topTierReason(place)}
+          topReason={topTierReason(place, places)}
           onToggleSaved={toggleSavedPlace}
           onOpenUpload={() => setUploadOpen(true)}
         />
@@ -40,8 +67,8 @@ export default function PlacePage({ params }: { params: Promise<{ placeId: strin
           places={places}
           initialPlaceId={place.id}
           onClose={() => setUploadOpen(false)}
-          onSubmit={(input) => {
-            return addPhoto({
+          onSubmit={async (input) => {
+            await addPhoto({
               placeId: input.placeId,
               imageUrl: input.previewUrl,
               file: input.file,

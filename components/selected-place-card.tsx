@@ -132,6 +132,7 @@ export function SelectedPlaceCard({
                       src={photo.imageUrl}
                       alt={photo.caption}
                       fallbackSrc={place.coverPhotoUrl}
+                      hideAttribution
                       className="size-16 shrink-0 rounded-lg bg-[var(--chip)] object-cover"
                     />
                     <span className="min-w-0 flex-1">
@@ -157,7 +158,7 @@ export function SelectedPlaceCard({
                     onClick={() => onTogglePhotoLike?.(photo.id)}
                   >
                     <Heart className={cx("size-3", isLiked && "fill-current")} aria-hidden="true" />
-                    {photo.likeCount + (isLiked ? 1 : 0)}
+                    {photo.likeCount}
                   </button>
                 </div>
               );
@@ -273,7 +274,7 @@ export function SelectedPlaceCard({
                 onClick={() => onTogglePhotoLike?.(activePhoto.id)}
               >
                 <Heart className={cx("size-4", isActivePhotoLiked && "fill-current")} aria-hidden="true" />
-                {activePhoto.likeCount + (isActivePhotoLiked ? 1 : 0)}
+                {activePhoto.likeCount}
               </button>
               <span>{formatPhotoDate(activePhoto.createdAt)}</span>
             </div>
