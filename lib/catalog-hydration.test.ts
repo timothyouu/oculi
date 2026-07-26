@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { overlayFollowerCounts, overlayLikeCounts, overlaySaveCounts, resolveCatalogKind } from "./catalog-hydration";
+import {
+  adjustPhotoLikeCount,
+  adjustPlaceSaveCount,
+  adjustUserFollowerCount,
+  mergeVisiblePhotos,
+  overlayFollowerCounts,
+  overlayLikeCounts,
+  overlaySaveCounts,
+  resolveCatalogKind,
+} from "./catalog-hydration";
 
 describe("resolveCatalogKind", () => {
   const seed = ["seed-a", "seed-b"];
@@ -50,5 +59,41 @@ describe("overlayLikeCounts", () => {
     const photos = [{ id: "photo-1", likeCount: 72 }];
     expect(overlayLikeCounts(photos, {})).toEqual([{ id: "photo-1", likeCount: 0 }]);
     expect(overlayLikeCounts(photos, { "photo-1": 5 })).toEqual([{ id: "photo-1", likeCount: 5 }]);
+  });
+});
+
+describe("optimistic aggregate adjustments", () => {
+  it("increments and decrements real counts without going below zero", () => {
+    expect(adjustPlaceSaveCount([{ id: "p", saveCount: 2 }], "p", -1)[0].saveCount).toBe(1);
+    expect(adjustUserFollowerCount([{ id: "u", followerCount: 0 }], "u", -1)[0].followerCount).toBe(0);
+    expect(adjustPhotoLikeCount([{ id: "f", likeCount: 4 }], "f", 1)[0].likeCount).toBe(5);
+  });
+});
+
+describe("mergeVisiblePhotos", () => {
+  const base = {
+    placeId: "place",
+    imageUrl: "/photo.jpg",
+    caption: "",
+    locationLabel: "Place",
+    tags: [],
+  };
+
+  it("lets the aggregate-enriched catalog row win a duplicate local upload", () => {
+    const local = { ...base, id: "upload-1", userId: "viewer", createdAt: "2026-07-18", likeCount: 0 };
+    const catalog = { ...local, likeCount: 7 };
+
+    expect(mergeVisiblePhotos([local], [catalog], "viewer", "user-guest")[0].likeCount).toBe(7);
+  });
+
+  it("keeps own optimistic and starter photos but drops stale uploads from another identity", () => {
+    const own = { ...base, id: "own", userId: "viewer", createdAt: "2026-07-19", likeCount: 0 };
+    const starter = { ...base, id: "starter", userId: "user-guest", createdAt: "2026-07-18", likeCount: 0 };
+    const stale = { ...base, id: "stale", userId: "old-owner", createdAt: "2026-07-20", likeCount: 0 };
+
+    expect(mergeVisiblePhotos([own, starter, stale], [], "viewer", "user-guest").map((photo) => photo.id)).toEqual([
+      "own",
+      "starter",
+    ]);
   });
 });

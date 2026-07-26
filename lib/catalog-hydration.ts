@@ -63,3 +63,57 @@ export function overlayLikeCounts<T extends { id: string; likeCount: number }>(
 ): T[] {
   return items.map((item) => ({ ...item, likeCount: likeCounts[item.id] ?? 0 }));
 }
+
+export function adjustPlaceSaveCount<T extends { id: string; saveCount: number }>(
+  items: T[],
+  placeId: string,
+  delta: number,
+): T[] {
+  return items.map((item) =>
+    item.id === placeId ? { ...item, saveCount: Math.max(0, item.saveCount + delta) } : item,
+  );
+}
+
+export function adjustUserFollowerCount<T extends { id: string; followerCount: number }>(
+  items: T[],
+  userId: string,
+  delta: number,
+): T[] {
+  return items.map((item) =>
+    item.id === userId ? { ...item, followerCount: Math.max(0, item.followerCount + delta) } : item,
+  );
+}
+
+export function adjustPhotoLikeCount<T extends { id: string; likeCount: number }>(
+  items: T[],
+  photoId: string,
+  delta: number,
+): T[] {
+  return items.map((item) =>
+    item.id === photoId ? { ...item, likeCount: Math.max(0, item.likeCount + delta) } : item,
+  );
+}
+
+/**
+ * Combines optimistic/local uploads with the hydrated catalog. Catalog rows
+ * win duplicate ids because they carry authoritative moderation and
+ * aggregate-count data. Local rows from a different real identity are
+ * excluded so an old account's upload cannot leak across sign-out/session
+ * replacement; the fictional seed author remains allowed for starter
+ * content.
+ */
+export function mergeVisiblePhotos<T extends { id: string; userId: string; createdAt: string }>(
+  uploadedPhotos: T[],
+  catalogPhotos: T[],
+  viewerId: string,
+  seedAuthorId: string,
+): T[] {
+  const photosById = new Map<string, T>();
+  uploadedPhotos
+    .filter((photo) => photo.userId === viewerId || photo.userId === seedAuthorId)
+    .forEach((photo) => photosById.set(photo.id, photo));
+  catalogPhotos.forEach((photo) => photosById.set(photo.id, photo));
+  return Array.from(photosById.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+}

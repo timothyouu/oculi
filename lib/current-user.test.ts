@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildCurrentUser, buildVisibleUsers } from "./current-user";
+import {
+  buildCurrentUser,
+  buildVisibleUsers,
+  DELETED_PHOTO_OWNER_ID,
+  ensurePublicUsers,
+  LEGACY_GUEST_UPLOAD_ID,
+  publicPhotoOwnerId,
+} from "./current-user";
 import type { EditableProfile, User } from "./types";
 
 const seedTemplate: User = {
@@ -57,6 +64,15 @@ describe("buildCurrentUser", () => {
     // from the seed template.
     expect(currentUser.followerCount).toBe(0);
   });
+
+  it("uses the real viewer's counts instead of copying the seed persona's stats", () => {
+    const currentUser = buildCurrentUser(seedTemplate, "auth-uid-123", defaultProfile, {
+      followerCount: 4,
+      followingCount: 3,
+    });
+    expect(currentUser.followerCount).toBe(4);
+    expect(currentUser.followingCount).toBe(3);
+  });
 });
 
 describe("buildVisibleUsers", () => {
@@ -87,5 +103,36 @@ describe("buildVisibleUsers", () => {
     const visible = buildVisibleUsers(otherUsers, "auth-uid-999", currentUser);
     expect(visible.some((user) => user.id === "user-maya")).toBe(true);
     expect(new Set(visible.map((user) => user.id)).size).toBe(visible.length);
+  });
+});
+
+describe("ensurePublicUsers", () => {
+  it("adds one privacy-safe placeholder for a real upload owner missing from the seed catalog", () => {
+    const visible = ensurePublicUsers(otherUsers, [{ userId: "auth-uploader-123" }]);
+    const uploader = visible.find((user) => user.id === "auth-uploader-123");
+
+    expect(uploader).toMatchObject({
+      id: "auth-uploader-123",
+      name: "Oculi photographer",
+      followerCount: 0,
+      followingCount: 0,
+    });
+    expect(new Set(visible.map((user) => user.id)).size).toBe(visible.length);
+  });
+
+  it("does not materialize private relation-only user ids", () => {
+    const visible = ensurePublicUsers(otherUsers, []);
+    expect(visible.some((user) => user.id === "auth-follow-target")).toBe(false);
+  });
+
+  it("uses a deleted-account placeholder without reassigning deleted users' photos to the guest", () => {
+    expect(publicPhotoOwnerId("upload-new", null, "user-guest")).toBe(DELETED_PHOTO_OWNER_ID);
+    expect(publicPhotoOwnerId(LEGACY_GUEST_UPLOAD_ID, null, "user-guest")).toBe("user-guest");
+
+    const visible = ensurePublicUsers(otherUsers, [{ userId: DELETED_PHOTO_OWNER_ID }]);
+    expect(visible.find((user) => user.id === DELETED_PHOTO_OWNER_ID)).toMatchObject({
+      name: "Deleted account",
+      username: "@deleted",
+    });
   });
 });
