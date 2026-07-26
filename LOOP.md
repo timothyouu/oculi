@@ -399,3 +399,34 @@ measures — never implements); Sonnet 5 subagents execute scoped goals.
   next build 0, playwright 11/11. All verification identities/rows deleted
   from the remote. STOP RULE MET: success — all in-scope items done and
   verified. Loop closed 2026-07-20.
+- 2026-07-20 (Codex post-loop review; LOCAL/UNPUBLISHED): reviewed the five
+  Claude commits and fixed additional failures found under race, auth-error,
+  privacy, upload-ambiguity, and rollout analysis. State hydration now
+  distinguishes a missing owner row from an unreadable/existing one, keeps an
+  existing account profile authoritative on a fresh browser, preserves every
+  in-flight touched scalar/relation, serializes scalar and per-entity writes,
+  rolls optimistic counts back on terminal failure, and drains/cancels writes
+  across reset/sign-out. Sign-out clears private state immediately, ignores
+  stale old-owner catalog responses, hydrates a fresh anonymous identity, and
+  coherently restores the linked identity if logout itself fails. Catalog
+  errors/signing/RPC failures are non-authoritative (DB-only routes do not
+  false-404); signed image URLs refresh; Supabase Storage URLs bypass the Next
+  optimizer cache. Uploads are awaited transactions with exact UID/path,
+  MIME/10MB validation, row verification, and safe cleanup/preservation for
+  ambiguous commits. New phased migrations make rejected rows/objects
+  owner-only, prevent self-approval/aggregate forging, block listing, enforce
+  exact paths/bucket limits, and finalize a private bucket. A read-only live
+  preflight found the one expected legacy upload still carries
+  `Cache-Control: max-age=31536000`, so the guarded rewrite now uses a
+  temporary DB journal, updates both canonical path and old-client public URL,
+  re-reads ambiguous responses, deletes the old object, clears the journal,
+  and verifies max-age <=300 before migration 005 can proceed. Next/React were
+  upgraded to supported Next 15.5.20/React 19.2.7; CI runs project scripts,
+  generated route types, all Playwright specs, and optional gated remote
+  verification. Final local evidence: `npm run typecheck` clean, Vitest
+  186/186, strict ESLint clean, local catalog integrity 61/110/16/21,
+  Playwright 18/18, Next production build clean, explicit rewrite guard
+  refusal confirmed, diff/credential scan clean. No remote write, migration
+  apply, commit, push, or deploy occurred. Required release sequence is 003 →
+  compatible app deploy → confirmed cache rewrite → 004+005 → remote verifier
+  → enable `OCULI_VERIFY_REMOTE_CATALOG=1`.

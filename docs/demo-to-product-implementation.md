@@ -293,3 +293,35 @@ Items 7 and 8 remain independent afternoon-sized tasks that can interleave;
 
 Per LOOP.md's stop rule the loop itself remains paused; this document plans
 the work but does not dispatch it.
+
+---
+
+## Post-loop Codex review status (2026-07-20)
+
+The implementation loop was subsequently executed and closed, then reviewed
+as a combined diff. The review fixed additional state/bootstrap ordering,
+sign-out privacy, catalog-authority, upload transactionality, moderation,
+Storage-policy/cache, accessibility, CI, and framework-support issues. The
+local review worktree now passes generated-route typechecking, 186 unit tests,
+strict lint, the 61/110/16/21 local catalog verifier, 18 Playwright tests, and
+the production build.
+
+The review also found one live rollout prerequisite that makes the earlier
+"no manual steps" handoff obsolete: the sole legacy upload object still has a
+one-year cache lifetime. No live mutation was authorized or performed during
+the review. Release in this exact order:
+
+1. Apply additive migration `20260719000300`.
+2. Deploy the dual-read/canonical-write application.
+3. With service-role credentials supplied only through the environment, run
+   `OCULI_CONFIRM_LEGACY_CACHE_REWRITE=1 npm run rewrite:legacy-photo-cache`.
+   The helper is idempotent, journals the old path until deletion succeeds,
+   keeps phase-1 `image_url` valid for old clients, and verifies the replacement
+   reports `Cache-Control: max-age<=300`.
+4. Apply migrations `20260719000400` and `20260719000500`; migration 005 is
+   deliberately blocked while the journal/rewrite preconditions are unmet.
+5. Run the remote catalog verifier and only then set the repository variable
+   `OCULI_VERIFY_REMOTE_CATALOG=1` so CI enforces the deployed state.
+
+The branch changes remain uncommitted and unpushed pending Tim's explicit
+publish/rollout instruction.
