@@ -96,11 +96,18 @@ A follow-up commit fixes four things that auto-merged cleanly but did not compos
 import, main's itinerary actions calling an updater the branch does not have, main's leftover
 `addPhoto` upload preamble, and a dead `starterUploadedPhotos` import.
 
-Verified after the rebase: tsc 0, vitest 24 files / 199 tests. Both ran against the Next 15
-toolchain still sitting in `node_modules` — `package.json` now asks for Next 16, so this is NOT
-a valid green until `npm install` runs and both are re-run. Lint, build, and Playwright have not
-been run since the rebase. The branch has not been pushed; the rewritten history will need a
-force push.
+Three e2e specs failed after the rebase and were fixed in a follow-up commit. `saved-itinerary`
+is main's, predates the owner-authoritative bootstrap, and seeded `saved_places` rows without
+ever mocking auth — with no resolved owner id the bootstrap correctly declined to read the
+relation tables, so it now uses the branch's `mockSupabaseAuth`. The other two asserted the demo
+defaults main removed: the "explicitly unsaving a demo-default place" test was deleted as
+unreachable (a note sits where it was), and the sign-out privacy spec's `/saved` block now
+asserts the fresh anonymous profile is genuinely empty, which is the stronger privacy claim.
+
+Fully verified on the Next 16 toolchain after `npm install`: typecheck 0, vitest 24 files / 199
+tests, lint 0, build 0, playwright 17/17. The branch has NOT been pushed — the rebase rewrote
+history, so it needs `--force-with-lease`. Recovery tag `pre-rebase-2` marks the pre-rebase tip.
+`npm audit` still reports 4 high-severity advisories.
 
 Known loose ends: `relation-defaults.ts`'s `DEFAULT_SAVED_PLACE_IDS`/`relationsToMigrateUp` are
 now partly inert for saved places (their source seed is empty) — harmless today because the
