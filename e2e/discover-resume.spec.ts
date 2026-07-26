@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { mockSupabaseAuth } from "./mock-supabase-auth";
 
 // Guards the Discover deck ("/") resume regression fixed 2026-07-09 (see
 // CLAUDE.md): landing on a swiped-to card immediately marks it "viewed",
@@ -37,6 +38,7 @@ function createInitialState(): DemoState {
 }
 
 async function mockSupabaseState(page: Page) {
+  await mockSupabaseAuth(page);
   let persistedState = createInitialState();
   const upserts: Array<{ state: DemoState }> = [];
 
@@ -92,6 +94,10 @@ async function mockSupabaseState(page: Page) {
   // Real follower/like count RPCs (docs/demo-to-product-implementation.md
   // item 4), mirroring place_save_counts above.
   await page.route("**/rest/v1/rpc/user_follow_counts**", async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+  });
+
+  await page.route("**/rest/v1/rpc/user_following_counts**", async (route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
   });
 

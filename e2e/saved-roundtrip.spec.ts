@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { FAKE_AUTH_USER_ID, mockSupabaseAuth } from "./mock-supabase-auth";
 
 // Guards the save/unsave round-trip: saving a place must survive a reload
 // and show up on /saved, and unsaving must survive a reload too. Persistence
@@ -39,14 +40,31 @@ function createInitialState(): DemoState {
   };
 }
 
-async function mockSupabaseState(page: Page) {
+async function mockSupabaseState(
+  page: Page,
+  options: { initialSavedPlaceIds?: string[]; failSavedDeletes?: boolean } = {},
+) {
+  await mockSupabaseAuth(page);
   let persistedState = createInitialState();
-  let savedPlaceIds: string[] = [];
+  let savedPlaceIds: string[] = [...(options.initialSavedPlaceIds ?? [])];
+  let savedDeleteAttempts = 0;
 
   await page.route("**/rest/v1/oculi_demo_states**", async (route) => {
     const request = route.request();
 
     if (request.method() === "GET") {
+      // The caller cannot read the old visitor-id row under owner RLS. This
+      // intentionally makes loadRemoteDemoState normalize that failed read
+      // to demo defaults, guarding against those fallback defaults being
+      // mistaken for persisted relations during bootstrap.
+      if (!request.url().includes(FAKE_AUTH_USER_ID)) {
+        await route.fulfill({
+          status: 403,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "row-level security" }),
+        });
+        return;
+      }
       // Explicitly send empty legacy relation arrays alongside the scalar
       // state, even though `DemoState` no longer carries them (item 6) --
       // this simulates "an existing but empty legacy blob" so
@@ -111,6 +129,15 @@ async function mockSupabaseState(page: Page) {
     }
 
     if (request.method() === "DELETE") {
+      savedDeleteAttempts += 1;
+      if (options.failSavedDeletes) {
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "simulated delete failure" }),
+        });
+        return;
+      }
       const placeIdParam = url.searchParams.get("place_id");
       const placeId = placeIdParam?.replace(/^eq\./, "");
       if (placeId) savedPlaceIds = savedPlaceIds.filter((id) => id !== placeId);
@@ -140,12 +167,20 @@ async function mockSupabaseState(page: Page) {
   }
 
   await page.route("**/rest/v1/rpc/place_save_counts**", async (route) => {
-    await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([{ place_id: DEFAULT_PLACE_ID, save_count: 5 }]),
+    });
   });
 
   // Real follower/like count RPCs (docs/demo-to-product-implementation.md
   // item 4), mirroring place_save_counts above.
   await page.route("**/rest/v1/rpc/user_follow_counts**", async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+  });
+
+  await page.route("**/rest/v1/rpc/user_following_counts**", async (route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
   });
 
@@ -165,11 +200,16 @@ async function mockSupabaseState(page: Page) {
     await route.fulfill({ status: 204 });
   });
 
-  return { getState: () => ({ ...persistedState, savedPlaceIds }) };
+  return {
+    getState: () => ({ ...persistedState, savedPlaceIds }),
+    getSavedDeleteAttempts: () => savedDeleteAttempts,
+  };
 }
 
-const PLACE_ID = "golden-gate-overlook";
-const PLACE_NAME = "Golden Gate Bridge Overlook";
+const PLACE_ID = "twin-peaks";
+const PLACE_NAME = "Twin Peaks";
+const DEFAULT_PLACE_ID = "golden-gate-overlook";
+const DEFAULT_PLACE_NAME = "Golden Gate Bridge Overlook";
 
 test("saving a place persists across reload and appears on /saved; unsaving persists too", async ({ page }) => {
   const supabase = await mockSupabaseState(page);
@@ -211,4 +251,63 @@ test("saving a place persists across reload and appears on /saved; unsaving pers
   await page.reload();
   await expect(page.getByRole("heading", { name: "Saved places" })).toBeVisible();
   await expect(page.getByRole("heading", { name: PLACE_NAME, level: 2 })).toHaveCount(0);
+});
+
+test("explicitly unsaving a demo-default place survives an RLS-blocked legacy fallback", async ({ page }) => {
+  await mockSupabaseState(page);
+
+  await page.goto(`/places/${DEFAULT_PLACE_ID}`);
+  const bookmarkedButton = page.getByRole("button", { name: "Bookmarked", exact: true });
+  await expect(bookmarkedButton).toBeVisible();
+  await expect(page.getByText("5 saves", { exact: true })).toBeVisible();
+  await bookmarkedButton.click();
+  await expect(page.getByRole("button", { name: "Bookmark", exact: true })).toBeVisible();
+  // This default was never a saved_places row for the viewer, so removing
+  // it must not subtract from the five real rows owned by other users.
+  await expect(page.getByText("5 saves", { exact: true })).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const value = window.localStorage.getItem("oculi:demo-state");
+        return value ? (JSON.parse(value).savedPlaceIds as string[]) : [];
+      }),
+    )
+    .not.toContain(DEFAULT_PLACE_ID);
+
+  await page.reload();
+  await expect(page.getByRole("heading", { name: DEFAULT_PLACE_NAME })).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const value = window.localStorage.getItem("oculi:demo-state");
+        return value ? (JSON.parse(value).savedPlaceIds as string[]) : [];
+      }),
+    )
+    .not.toContain(DEFAULT_PLACE_ID);
+  await expect(page.getByRole("button", { name: "Bookmark", exact: true })).toBeVisible();
+});
+
+test("a failed remote unsave retries and restores the last confirmed selection", async ({ page }) => {
+  const supabase = await mockSupabaseState(page, {
+    initialSavedPlaceIds: [PLACE_ID],
+    failSavedDeletes: true,
+  });
+
+  await page.goto(`/places/${PLACE_ID}`);
+  const bookmarkedButton = page.getByRole("button", { name: "Bookmarked", exact: true });
+  await expect(bookmarkedButton).toBeVisible();
+  await bookmarkedButton.click();
+  await expect(page.getByRole("button", { name: "Bookmark", exact: true })).toBeVisible();
+
+  await expect.poll(() => supabase.getSavedDeleteAttempts()).toBe(3);
+  await expect(page.getByRole("button", { name: "Bookmarked", exact: true })).toBeVisible();
+  await expect.poll(() => supabase.getState().savedPlaceIds).toContain(PLACE_ID);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const value = window.localStorage.getItem("oculi:demo-state");
+        return value ? (JSON.parse(value).savedPlaceIds as string[]) : [];
+      }),
+    )
+    .toContain(PLACE_ID);
 });
