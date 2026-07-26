@@ -61,27 +61,52 @@ Oculi is a photo-spot discovery app: a map-first Next.js experience for finding,
 - Every `map.easeTo`/`flyTo`/`fitBounds` call must include `essential: true`, or it silently skips animation for anyone with reduced-motion enabled. Playwright will NOT catch a missing `essential: true` under default settings — force-check with `emulateMedia` or inspect the call site. Any effect calling these reactively off `places` must key off a content-based dependency (id set, count), not the array reference.
 - Never size the Mapbox container with `absolute inset-0` alone — always give it an explicit `h-full w-full` or equivalent definite height, because `.mapboxgl-map` strips the `absolute`.
 - The Discover deck's queue-building filter must keep the resume anchor in the queue even though viewing it marks it "viewed" — don't let a plain "exclude viewed photos" filter creep back in without the anchor exception.
+- `lib/state-merge.ts` must import `DEFAULT_SAVED_PLACE_IDS` from `./storage`, never from `./relation-defaults`. The two constants share a name but not a value: `relation-defaults.ts` derives its copy from `initialDemoState.savedPlaceIds`, which is now empty because fresh visitors start with nothing saved, so importing it there would silently turn `selectSavedPlaceIdsToMigrate`'s gate into a no-op and let returning visitors' four legacy demo saves inflate public save counts. `storage.ts` keeps those four ids listed explicitly for exactly this reason. There is a comment at the import site; don't "tidy" it away.
+- The saved shoot-route planner is gone (replaced on `main` by the user-built itinerary, 2026-07-26 rebase). `lib/saved-route-planner.ts`, its unit test, and `e2e/saved-route-planner.spec.ts` were all deleted. Don't resurrect route plans or `saveRemoteRoutePlan` wiring from an older branch — the itinerary in `saved-panel.tsx` is the current design.
+- Itinerary state lives in the whole-state blob, not a relation table, so its actions in `lib/demo-state.tsx` persist via `markTouched("itineraryPlaceIds")` + `updateImmediately(...)` through the debounced save. Do not give them a granular remote helper, and do not call a bare `update(...)` — that updater does not exist in this provider.
 
 ## Workflow
 - This repo is a Codex summer challenge submission/showcase. When Tim says "commit and push" (or similar, with no further qualification), it means: commit and push as normal — `CLAUDE.md` may be staged/committed and a "Co-Authored-By: Claude" trailer (or other AI-authorship mention) may be included in the commit message.
 
 ## Dependencies
-- `next` ^15.5 / `react` + `react-dom` ^19.2 — App Router/runtime.
+- `next` ^16.2 / `react` + `react-dom` ^19.2 — App Router/runtime. (Updated 2026-07-26: was ^15.5 on the feature branch; the rebase onto `main` took main's Next 16 toolchain, along with `eslint` ^9 and `eslint-config-next` ^16.)
 - `mapbox-gl` ^3.25 — live map rendering.
 - `@supabase/supabase-js` ^2.110 — persistence.
 - `lucide-react` — icons.
 - Dev: `@playwright/test`, `vitest`, `@types/*`.
 
 ## Last Updated
-2026-07-26 — Moved this file's session-history changelog to `docs/history.md` and lifted the
-constraints that were buried inside those entries up into Active Constraints. Always-loaded
-context for this project dropped from ~18.6k to ~5.7k est. tokens.
+2026-07-26 — Rebased `audit/demo-to-product` onto `origin/main` (`git rebase --onto origin/main
+9b8525d`), replaying 8 commits over main's 16. Five of the eight conflicted. The governing
+decision, made by Tim, was "fresh visitors start with nothing saved wins", and every resolution
+follows from it.
 
-Current state: branch `audit/demo-to-product`. The demo-to-product loop is COMPLETE — every item
-in `docs/demo-to-product-implementation.md` shipped across five verified waves. Last verified
-green: tsc 0, vitest 160/160, lint clean, build 0, playwright 11/11, remote catalog SQL-verified.
-A Codex post-loop review (2026-07-20) added the owner-authoritative bootstrap and phased
-private-photo-Storage work now described in Architecture Notes; that worktree is not yet
-committed, pushed, or deployed.
+Where the two sides genuinely contradicted, main won: the Next 16 toolchain, `lib/storage.ts`
+(main deletes the fabricated starter posts and the seed's default saves outright), and
+`components/saved-panel.tsx` (main replaced the shoot-route planner with the user-built
+itinerary, so the branch's route-plan owner gating was wiring for deleted code). Where the branch
+was the newer design, it won: the `RelationWriteCoordinator` bootstrap, the signed-URL
+private-photo upload path in `lib/remote-state.ts`, and `e2e/photo-upload.spec.ts`. The
+architectural conflict in `lib/demo-state.tsx` — main's `selectSavedPlaceIdsToMigrate` gating
+versus the branch's coordinator — was resolved by porting the gating into the coordinator, which
+is what the pre-rebase commit "Gate seed-default saved places out of durable relation writes"
+does. Carried the branch's image-attribution fix onto main's `SavedPlaceCard` by hand.
+
+A follow-up commit fixes four things that auto-merged cleanly but did not compose: a duplicated
+import, main's itinerary actions calling an updater the branch does not have, main's leftover
+`addPhoto` upload preamble, and a dead `starterUploadedPhotos` import.
+
+Verified after the rebase: tsc 0, vitest 24 files / 199 tests. Both ran against the Next 15
+toolchain still sitting in `node_modules` — `package.json` now asks for Next 16, so this is NOT
+a valid green until `npm install` runs and both are re-run. Lint, build, and Playwright have not
+been run since the rebase. The branch has not been pushed; the rewritten history will need a
+force push.
+
+Known loose ends: `relation-defaults.ts`'s `DEFAULT_SAVED_PLACE_IDS`/`relationsToMigrateUp` are
+now partly inert for saved places (their source seed is empty) — harmless today because the
+gating runs through `state-merge.ts`, but worth collapsing. Main also carries a dangling
+`verify:db-sync` script pointing at a deleted file. Main's itinerary stop rows have no keyboard
+reorder affordance; the branch had Move up/Move down buttons on the deleted `RouteStopRow`, and
+porting them is a design call, not a merge resolution.
 
 Full session history: `docs/history.md`. Per-wave evidence log: `LOOP.md`.
