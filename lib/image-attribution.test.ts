@@ -37,6 +37,11 @@ describe("deriveWikimediaCommonsUrl", () => {
     expect(deriveWikimediaCommonsUrl("/generated/golden-gate-overlook.png")).toBeNull();
     expect(deriveWikimediaCommonsUrl("blob:http://localhost:3000/abc-123")).toBeNull();
     expect(deriveWikimediaCommonsUrl("data:image/png;base64,AAAA")).toBeNull();
+    expect(
+      deriveWikimediaCommonsUrl(
+        "https://upload.wikimedia.org.evil.example/wikipedia/commons/c/c2/Golden_Gate_Bridge.jpg",
+      ),
+    ).toBeNull();
   });
 
   it("returns null for a Wikimedia host that doesn't match the expected Commons path shape", () => {
@@ -91,11 +96,29 @@ describe("attributionLabel", () => {
 
 describe("isOptimizerAllowedSrc", () => {
   it("allows local public assets and allowlisted https hosts", () => {
-    expect(isOptimizerAllowedSrc("/generated/golden-gate-overlook.png")).toBe(true);
-    expect(isOptimizerAllowedSrc("https://upload.wikimedia.org/wikipedia/commons/thumb/c/c2/x.jpg/960px-x.jpg")).toBe(true);
-    expect(
-      isOptimizerAllowedSrc("https://xlzknvhiuhtcqmqrypqh.supabase.co/storage/v1/object/public/oculi-photos/a/b.jpg"),
-    ).toBe(true);
+    const originalUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://photos-project.supabase.co";
+
+    try {
+      expect(isOptimizerAllowedSrc("/generated/golden-gate-overlook.png")).toBe(true);
+      expect(isOptimizerAllowedSrc("https://upload.wikimedia.org/wikipedia/commons/thumb/c/c2/x.jpg/960px-x.jpg")).toBe(true);
+      expect(
+        isOptimizerAllowedSrc("https://photos-project.supabase.co/storage/v1/object/public/oculi-photos/a/b.jpg"),
+      ).toBe(false);
+      expect(
+        isOptimizerAllowedSrc(
+          "https://photos-project.supabase.co/storage/v1/object/sign/oculi-photos/a/b.jpg?token=fake",
+        ),
+      ).toBe(false);
+      expect(
+        isOptimizerAllowedSrc(
+          "https://photos-project.supabase.co/storage/v1/object/public/private-documents/a/b.jpg",
+        ),
+      ).toBe(false);
+    } finally {
+      if (originalUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = originalUrl;
+    }
   });
 
   it("rejects blob:/data: URLs, non-https, unknown hosts, and empty strings", () => {
@@ -104,6 +127,20 @@ describe("isOptimizerAllowedSrc", () => {
     expect(isOptimizerAllowedSrc("http://upload.wikimedia.org/wikipedia/commons/c/c2/x.jpg")).toBe(false);
     expect(isOptimizerAllowedSrc("https://evil.example.com/x.jpg")).toBe(false);
     expect(isOptimizerAllowedSrc("")).toBe(false);
+  });
+
+  it("does not trust an unconfigured or invalid Supabase hostname", () => {
+    const originalUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+
+    try {
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      expect(isOptimizerAllowedSrc("https://photos-project.supabase.co/storage/photo.jpg")).toBe(false);
+      process.env.NEXT_PUBLIC_SUPABASE_URL = "not a URL";
+      expect(isOptimizerAllowedSrc("https://photos-project.supabase.co/storage/photo.jpg")).toBe(false);
+    } finally {
+      if (originalUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = originalUrl;
+    }
   });
 });
 
