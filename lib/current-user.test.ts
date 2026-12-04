@@ -28,7 +28,7 @@ const otherUsers: User[] = [
     id: "user-maya",
     name: "Maya Chen",
     username: "@mayashoots",
-    avatarUrl: "/generated/maya-chen.png",
+    avatarUrl: "/generated/maya-chen.webp",
     bio: "Golden hour, glass reflections, city walks.",
     homeArea: "Hayes Valley",
     followerCount: 4200,

@@ -1,5 +1,16 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  async rewrites() {
+    return {
+      fallback: [
+        // Existing catalog rows and persisted browser state can still point to PNGs.
+        {
+          source: "/generated/:name([a-z0-9-]+).png",
+          destination: "/generated/:name.webp",
+        },
+      ],
+    };
+  },
   images: {
     // Escape hatch for environments without outbound network to the image
     // hosts (the Playwright e2e web server sets this): the optimizer's

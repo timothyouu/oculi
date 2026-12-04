@@ -29,7 +29,7 @@ export const users: User[] = [
     id: "user-maya",
     name: "Maya Chen",
     username: "@mayashoots",
-    avatarUrl: "/generated/maya-chen.png",
+    avatarUrl: "/generated/maya-chen.webp",
     bio: "Golden hour, glass reflections, city walks.",
     homeArea: "Hayes Valley",
     followerCount: 0,
@@ -40,7 +40,7 @@ export const users: User[] = [
     id: "user-eli",
     name: "Eli Brooks",
     username: "@elibrooks",
-    avatarUrl: "/generated/eli-brooks.png",
+    avatarUrl: "/generated/eli-brooks.webp",
     bio: "Street frames and fog-chasing routes.",
     homeArea: "Mission District",
     followerCount: 0,
@@ -50,7 +50,7 @@ export const users: User[] = [
     id: "user-nora",
     name: "Nora Patel",
     username: "@nora.frames",
-    avatarUrl: "/generated/avatar-nora-patel.png",
+    avatarUrl: "/generated/avatar-nora-patel.webp",
     bio: "Landscape, architecture, and quiet corners.",
     homeArea: "Richmond",
     followerCount: 0,
@@ -60,7 +60,7 @@ export const users: User[] = [
     id: "user-jules",
     name: "Jules Rivera",
     username: "@julesr",
-    avatarUrl: "/generated/avatar-jules-rivera.png",
+    avatarUrl: "/generated/avatar-jules-rivera.webp",
     bio: "Portrait scout. Shade, color, clean backdrops.",
     homeArea: "Oakland",
     followerCount: 0,
@@ -70,7 +70,7 @@ export const users: User[] = [
     id: "user-lena",
     name: "Lena Ortiz",
     username: "@lena.light",
-    avatarUrl: "/generated/avatar-lena-ortiz.png",
+    avatarUrl: "/generated/avatar-lena-ortiz.webp",
     bio: "Neighborhood color, stairways, and small light pockets.",
     homeArea: "Noe Valley",
     followerCount: 0,
@@ -80,7 +80,7 @@ export const users: User[] = [
     id: "user-sam",
     name: "Sam Wilder",
     username: "@samwide",
-    avatarUrl: "/generated/avatar-sam-wilder.png",
+    avatarUrl: "/generated/avatar-sam-wilder.webp",
     bio: "Wide frames, rooftops, piers, and moving weather.",
     homeArea: "North Beach",
     followerCount: 0,
@@ -91,7 +91,7 @@ export const users: User[] = [
     id: "user-isha",
     name: "Isha Raman",
     username: "@isha.frames",
-    avatarUrl: "/generated/avatar-isha-raman.png",
+    avatarUrl: "/generated/avatar-isha-raman.webp",
     bio: "Street portraits and architecture details.",
     homeArea: "Inner Sunset",
     followerCount: 0,
@@ -101,7 +101,7 @@ export const users: User[] = [
     id: "user-zoe",
     name: "Zoe Kim",
     username: "@zoekim.photo",
-    avatarUrl: "/generated/avatar-zoe-kim.png",
+    avatarUrl: "/generated/avatar-zoe-kim.webp",
     bio: "Gardens, quiet museums, and soft botanical light.",
     homeArea: "Inner Richmond",
     followerCount: 0,
@@ -111,7 +111,7 @@ export const users: User[] = [
     id: "user-marcus",
     name: "Marcus Lee",
     username: "@marcusframes",
-    avatarUrl: "/generated/avatar-marcus-lee.png",
+    avatarUrl: "/generated/avatar-marcus-lee.webp",
     bio: "Transit lines, long shadows, and downtown geometry.",
     homeArea: "SoMa",
     followerCount: 0,
@@ -121,7 +121,7 @@ export const users: User[] = [
     id: "user-ava",
     name: "Ava Thompson",
     username: "@ava.coast",
-    avatarUrl: "/generated/avatar-ava-thompson.png",
+    avatarUrl: "/generated/avatar-ava-thompson.webp",
     bio: "Coastal hikes, beaches, and weather that makes a frame.",
     homeArea: "Pacifica",
     followerCount: 0,
@@ -132,7 +132,7 @@ export const users: User[] = [
     id: "user-diego",
     name: "Diego Alvarez",
     username: "@diego.nights",
-    avatarUrl: "/generated/avatar-diego-alvarez.png",
+    avatarUrl: "/generated/avatar-diego-alvarez.webp",
     bio: "Night color, neon, diners, and handheld street sets.",
     homeArea: "Lower Haight",
     followerCount: 0,
@@ -142,7 +142,7 @@ export const users: User[] = [
     id: "user-hannah",
     name: "Hannah Reed",
     username: "@hannahwide",
-    avatarUrl: "/generated/avatar-hannah-reed.png",
+    avatarUrl: "/generated/avatar-hannah-reed.webp",
     bio: "National parks, desert weather, and sunrise trailheads.",
     homeArea: "Denver",
     followerCount: 0,
@@ -153,7 +153,7 @@ export const users: User[] = [
     id: "user-noah",
     name: "Noah Singh",
     username: "@noahcitylight",
-    avatarUrl: "/generated/avatar-noah-singh.png",
+    avatarUrl: "/generated/avatar-noah-singh.webp",
     bio: "Big-city landmarks, rain reflections, and clean night color.",
     homeArea: "Brooklyn",
     followerCount: 0,
@@ -163,7 +163,7 @@ export const users: User[] = [
     id: "user-camila",
     name: "Camila Santos",
     username: "@camilacoast",
-    avatarUrl: "/generated/avatar-camila-santos.png",
+    avatarUrl: "/generated/avatar-camila-santos.webp",
     bio: "Beaches, warm-weather streets, and handheld travel sets.",
     homeArea: "Miami Beach",
     followerCount: 0,
@@ -173,7 +173,7 @@ export const users: User[] = [
     id: "user-kenji",
     name: "Kenji Watanabe",
     username: "@kenji.crossing",
-    avatarUrl: "/generated/avatar-kenji-watanabe.png",
+    avatarUrl: "/generated/avatar-kenji-watanabe.webp",
     bio: "World landmarks, transit energy, and patient blue-hour frames.",
     homeArea: "Tokyo",
     followerCount: 0,
@@ -190,7 +190,7 @@ export const areas: Area[] = [
     centerLat: 37.7749,
     centerLng: -122.4194,
     description: "Coastline, hills, fog, architecture, and dense public viewpoints.",
-    coverPhotoUrl: "/generated/golden-gate-overlook.png"
+    coverPhotoUrl: "/generated/golden-gate-overlook.webp"
   },
   {
     id: "nyc",
@@ -199,7 +199,7 @@ export const areas: Area[] = [
     centerLat: 40.7128,
     centerLng: -74.006,
     description: "Bridges, parks, skyline corridors, rainy streets, and landmark night color.",
-    coverPhotoUrl: "/generated/area-nyc.png"
+    coverPhotoUrl: "/generated/area-nyc.webp"
   },
   {
     id: "dc",
@@ -208,7 +208,7 @@ export const areas: Area[] = [
     centerLat: 38.9072,
     centerLng: -77.0369,
     description: "Monuments, reflecting pools, museums, and clean sunrise symmetry.",
-    coverPhotoUrl: "/generated/area-dc.png"
+    coverPhotoUrl: "/generated/area-dc.webp"
   },
   {
     id: "arizona",
@@ -217,7 +217,7 @@ export const areas: Area[] = [
     centerLat: 35.2011,
     centerLng: -111.6392,
     description: "Desert overlooks, canyon light, red rock scale, and clear night skies.",
-    coverPhotoUrl: "/generated/area-arizona.png"
+    coverPhotoUrl: "/generated/area-arizona.webp"
   },
   {
     id: "utah",
@@ -226,7 +226,7 @@ export const areas: Area[] = [
     centerLat: 37.2982,
     centerLng: -113.0263,
     description: "Sandstone cliffs, hoodoos, trail overlooks, and dramatic sunrise shadows.",
-    coverPhotoUrl: "/generated/area-utah.png"
+    coverPhotoUrl: "/generated/area-utah.webp"
   },
   {
     id: "socal",
@@ -235,7 +235,7 @@ export const areas: Area[] = [
     centerLat: 34.0522,
     centerLng: -118.2437,
     description: "Desert trees, coastal piers, observatories, and warm evening haze.",
-    coverPhotoUrl: "/generated/area-socal.png"
+    coverPhotoUrl: "/generated/area-socal.webp"
   },
   {
     id: "seattle",
@@ -244,7 +244,7 @@ export const areas: Area[] = [
     centerLat: 47.6062,
     centerLng: -122.3321,
     description: "Market color, skyline viewpoints, moody cloud layers, and waterfront texture.",
-    coverPhotoUrl: "/generated/area-seattle.png"
+    coverPhotoUrl: "/generated/area-seattle.webp"
   },
   {
     id: "chicago",
@@ -253,7 +253,7 @@ export const areas: Area[] = [
     centerLat: 41.8781,
     centerLng: -87.6298,
     description: "River architecture, reflective public art, lakefront light, and blue-hour canyons.",
-    coverPhotoUrl: "/generated/area-chicago.png"
+    coverPhotoUrl: "/generated/area-chicago.webp"
   },
   {
     id: "florida",
@@ -262,7 +262,7 @@ export const areas: Area[] = [
     centerLat: 25.7617,
     centerLng: -80.1918,
     description: "Pastel beach mornings, wetlands, palms, storms, and bright documentary color.",
-    coverPhotoUrl: "/generated/area-florida.png"
+    coverPhotoUrl: "/generated/area-florida.webp"
   },
   {
     id: "new-orleans",
@@ -271,7 +271,7 @@ export const areas: Area[] = [
     centerLat: 29.9511,
     centerLng: -90.0715,
     description: "Balconies, music blocks, humid night glow, and layered historic streets.",
-    coverPhotoUrl: "/generated/area-new-orleans.png"
+    coverPhotoUrl: "/generated/area-new-orleans.webp"
   },
   {
     id: "boston",
@@ -280,7 +280,7 @@ export const areas: Area[] = [
     centerLat: 42.3601,
     centerLng: -71.0589,
     description: "Brick lanes, harbor weather, historic neighborhoods, and compact walking frames.",
-    coverPhotoUrl: "/generated/area-boston.png"
+    coverPhotoUrl: "/generated/area-boston.webp"
   },
   {
     id: "philly",
@@ -289,7 +289,7 @@ export const areas: Area[] = [
     centerLat: 39.9526,
     centerLng: -75.1652,
     description: "Museum steps, public art, rowhomes, and skyline edges around golden hour.",
-    coverPhotoUrl: "/generated/area-philly.png"
+    coverPhotoUrl: "/generated/area-philly.webp"
   },
   {
     id: "colorado",
@@ -298,7 +298,7 @@ export const areas: Area[] = [
     centerLat: 40.3428,
     centerLng: -105.6836,
     description: "Alpine lakes, peaks, thin morning clouds, and high-country reflections.",
-    coverPhotoUrl: "/generated/area-colorado.png"
+    coverPhotoUrl: "/generated/area-colorado.webp"
   },
   {
     id: "wyoming",
@@ -307,7 +307,7 @@ export const areas: Area[] = [
     centerLat: 44.428,
     centerLng: -110.5885,
     description: "Thermal color, mountain reflections, wildlife distance, and big western skies.",
-    coverPhotoUrl: "/generated/area-wyoming.png"
+    coverPhotoUrl: "/generated/area-wyoming.webp"
   },
   {
     id: "portland",
@@ -316,7 +316,7 @@ export const areas: Area[] = [
     centerLat: 45.5152,
     centerLng: -122.6784,
     description: "Rain-soft gardens, forest waterfalls, bridges, and mossy long exposures.",
-    coverPhotoUrl: "/generated/area-portland.png"
+    coverPhotoUrl: "/generated/area-portland.webp"
   },
   {
     id: "nashville",
@@ -325,7 +325,7 @@ export const areas: Area[] = [
     centerLat: 36.1627,
     centerLng: -86.7816,
     description: "Neon signs, music streets, warm storefronts, and blue-hour crowd motion.",
-    coverPhotoUrl: "/generated/area-nashville.png"
+    coverPhotoUrl: "/generated/area-nashville.webp"
   },
   {
     id: "paris",
@@ -334,7 +334,7 @@ export const areas: Area[] = [
     centerLat: 48.8566,
     centerLng: 2.3522,
     description: "Landmark silhouettes, river light, museum courtyards, and soft evening stone.",
-    coverPhotoUrl: "/generated/area-paris.png"
+    coverPhotoUrl: "/generated/area-paris.webp"
   },
   {
     id: "london",
@@ -343,7 +343,7 @@ export const areas: Area[] = [
     centerLat: 51.5072,
     centerLng: -0.1276,
     description: "Bridges, rain reflections, historic stone, and moody river blue hour.",
-    coverPhotoUrl: "/generated/area-london.png"
+    coverPhotoUrl: "/generated/area-london.webp"
   },
   {
     id: "rome",
@@ -352,7 +352,7 @@ export const areas: Area[] = [
     centerLat: 41.9028,
     centerLng: 12.4964,
     description: "Ancient stone, side light, piazzas, and layered travel frames.",
-    coverPhotoUrl: "/generated/area-rome.png"
+    coverPhotoUrl: "/generated/area-rome.webp"
   },
   {
     id: "tokyo",
@@ -361,7 +361,7 @@ export const areas: Area[] = [
     centerLat: 35.6762,
     centerLng: 139.6503,
     description: "Crosswalk motion, neon, rainy glass, and dense night photography.",
-    coverPhotoUrl: "/generated/area-tokyo.png"
+    coverPhotoUrl: "/generated/area-tokyo.webp"
   },
   {
     id: "cairo",
@@ -370,7 +370,7 @@ export const areas: Area[] = [
     centerLat: 29.9773,
     centerLng: 31.1325,
     description: "Pyramid scale, desert haze, warm stone, and long sunset shadows.",
-    coverPhotoUrl: "/generated/area-cairo.png"
+    coverPhotoUrl: "/generated/area-cairo.webp"
   }
 ];
 
@@ -1133,7 +1133,7 @@ export const places: Place[] = [
     sceneTypes: ["coast", "street"],
     easeOfVisit: "Easy",
     bestLight: ["Sunset", "Golden hour", "Blue hour", "Night"],
-    coverPhotoUrl: "/generated/santa-monica-pier.png"
+    coverPhotoUrl: "/generated/santa-monica-pier.webp"
   },
   {
     id: "griffith-observatory",
@@ -2399,7 +2399,7 @@ export const photos: Photo[] = [
     id: "photo-67",
     placeId: "santa-monica-pier",
     userId: "user-camila",
-    imageUrl: "/generated/photo-67-the-pier-lights-clicked-on-just-as-the-marine-layer-started-moving-in.png",
+    imageUrl: "/generated/photo-67-the-pier-lights-clicked-on-just-as-the-marine-layer-started-moving-in.webp",
     caption: "The pier lights clicked on just as the marine layer started moving in.",
     locationLabel: "Santa Monica Pier",
     metadataText: "50mm, sunset haze",
@@ -2412,7 +2412,7 @@ export const photos: Photo[] = [
     id: "photo-68",
     placeId: "santa-monica-pier",
     userId: "user-diego",
-    imageUrl: "/generated/photo-68-neon-and-boardwalk-motion-worked-better-after-the-beach-went-dark.png",
+    imageUrl: "/generated/photo-68-neon-and-boardwalk-motion-worked-better-after-the-beach-went-dark.webp",
     caption: "Neon and boardwalk motion worked better after the beach went dark.",
     locationLabel: "Santa Monica Pier",
     metadataText: "35mm, handheld night",

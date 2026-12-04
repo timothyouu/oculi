@@ -28,6 +28,9 @@ jobs:
       - name: Unit tests
         run: npx vitest run
 
+      - name: Verify generated images
+        run: npm run test:assets
+
       - name: Build
         run: npx next build
         # No env vars are set here: NEXT_PUBLIC_SUPABASE_URL/ANON_KEY and
