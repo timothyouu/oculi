@@ -34,7 +34,7 @@ describe("deriveWikimediaCommonsUrl", () => {
 
   it("returns null for non-Wikimedia hosts", () => {
     expect(deriveWikimediaCommonsUrl("https://images.unsplash.com/photo-123")).toBeNull();
-    expect(deriveWikimediaCommonsUrl("/generated/golden-gate-overlook.png")).toBeNull();
+    expect(deriveWikimediaCommonsUrl("/generated/golden-gate-overlook.webp")).toBeNull();
     expect(deriveWikimediaCommonsUrl("blob:http://localhost:3000/abc-123")).toBeNull();
     expect(deriveWikimediaCommonsUrl("data:image/png;base64,AAAA")).toBeNull();
   });
@@ -70,7 +70,7 @@ describe("attributionForPhoto", () => {
   });
 
   it("returns null for non-Wikimedia photos with no explicit attribution", () => {
-    expect(attributionForPhoto("/generated/golden-gate-overlook.png")).toBeNull();
+    expect(attributionForPhoto("/generated/golden-gate-overlook.webp")).toBeNull();
     expect(attributionForPhoto("blob:http://localhost:3000/abc-123")).toBeNull();
   });
 });
@@ -91,7 +91,7 @@ describe("attributionLabel", () => {
 
 describe("isOptimizerAllowedSrc", () => {
   it("allows local public assets and allowlisted https hosts", () => {
-    expect(isOptimizerAllowedSrc("/generated/golden-gate-overlook.png")).toBe(true);
+    expect(isOptimizerAllowedSrc("/generated/golden-gate-overlook.webp")).toBe(true);
     expect(isOptimizerAllowedSrc("https://upload.wikimedia.org/wikipedia/commons/thumb/c/c2/x.jpg/960px-x.jpg")).toBe(true);
     expect(
       isOptimizerAllowedSrc("https://xlzknvhiuhtcqmqrypqh.supabase.co/storage/v1/object/public/oculi-photos/a/b.jpg"),

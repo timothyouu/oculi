@@ -5,7 +5,7 @@ import Image, { type ImageProps } from "next/image";
 import { attributionForPhoto, attributionLabel, isOptimizerAllowedSrc } from "@/lib/image-attribution";
 import type { PhotoAttribution } from "@/lib/types";
 
-const FALLBACK_IMAGE_URL = "/generated/golden-gate-overlook.png";
+const FALLBACK_IMAGE_URL = "/generated/golden-gate-overlook.webp";
 
 /** Don't render the credit chip on thumbnails narrower than this -- it would cover most of the image. */
 const MIN_ATTRIBUTION_WIDTH_PX = 120;

@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run",
+    "test:assets": "node --test scripts/generated-assets.test.mjs",
     "test": "playwright test",
     "verify:db-sync": "tsx scripts/verify-db-sync.mts"
   },
